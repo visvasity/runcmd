@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"time"
 
 	"net/http"
@@ -21,11 +20,7 @@ import (
 
 func main() {
 	cmds := []cli.Command{
-		&RunCmdExample{
-			RunFlags: runcmd.RunFlags{
-				LocksDir: filepath.Join(os.Getenv("HOME"), ".runcmd-example"),
-			},
-		},
+		runcmd.Wrap(&RunCmdExample{}),
 	}
 	if err := cli.Run(context.Background(), cmds, os.Args); err != nil {
 		log.Fatal(err)
@@ -35,8 +30,6 @@ func main() {
 // RunCmdExample is a sub-command that uses demonstrates how to use the
 // background/self-monitor/restart features implemented by the runcmd package.
 type RunCmdExample struct {
-	runcmd.RunFlags
-
 	RunTime time.Duration
 
 	FailRandomly bool
@@ -48,10 +41,9 @@ func (c *RunCmdExample) Purpose() string {
 
 func (c *RunCmdExample) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset := new(flag.FlagSet)
-	c.RunFlags.SetFlags(fset, nil)
 	fset.DurationVar(&c.RunTime, "run-time", time.Hour, "When non-zero, run will die after the timeout")
 	fset.BoolVar(&c.FailRandomly, "fail-randomly", false, "When true, run is made to fail to start")
-	return "run", fset, c.RunFlags.WithRunFunc(c.run)
+	return "run", fset, c.run
 }
 
 func (c *RunCmdExample) run(ctx context.Context, args []string) error {

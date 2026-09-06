@@ -16,11 +16,7 @@ import (
 
 func main() {
 	cmds := []cli.Command{
-		&ExampleRunCmd{
-			RunFlags: runcmd.RunFlags{
-				LocksDir: "/tmp/hello",
-			},
-		},
+		runcmd.Wrap(&ExampleRunCmd{}),
 	}
 	cli.Run(context.Background(), cmds, os.Args)
 }
@@ -28,8 +24,6 @@ func main() {
 // ExampleRunCmd is a sub-command that uses demonstrates how to use the
 // background/self-monitor/restart features implemented by the runcmd package.
 type ExampleRunCmd struct {
-	runcmd.RunFlags
-
 	// RunTime determines the amount of time to run.
 	RunTime time.Duration
 
@@ -52,13 +46,12 @@ func (c *ExampleRunCmd) Purpose() string {
 
 func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset := new(flag.FlagSet)
-	c.RunFlags.SetFlags(fset, nil)
 	fset.DurationVar(&c.RunTime, "run-time", time.Millisecond, "Amount of time to run")
 	fset.BoolVar(&c.Fail, "fail", false, "When true, subcommand is made to fail to start")
 	fset.BoolVar(&c.FailWithReport, "fail-with-report", true, "When false, subcommand is made to die silently")
 	fset.StringVar(&c.tag, "tag", "", "a tag for tests to identify processes from cmdline")
 	fset.StringVar(&c.readyURL, "ready-url", "", "an URL to send startup signal for tests")
-	return "run", fset, c.RunFlags.WithRunFunc(c.run)
+	return "run", fset, c.run
 }
 
 func (c *ExampleRunCmd) run(ctx context.Context, args []string) error {

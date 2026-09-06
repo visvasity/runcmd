@@ -16,15 +16,12 @@ import (
 )
 
 type TestRunCmd struct {
-	RunFlags
-
 	runner cli.CmdFunc
 }
 
 func (c *TestRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset := new(flag.FlagSet)
-	c.RunFlags.SetFlags(fset, nil)
-	return "run", fset, c.RunFlags.WithRunFunc(c.runner)
+	return "run", fset, c.runner
 }
 
 func TestBasicGoodRun(t *testing.T) {
@@ -35,7 +32,7 @@ func TestBasicGoodRun(t *testing.T) {
 		return nil
 	}
 	cmds := []cli.Command{
-		&TestRunCmd{runner: runner},
+		Wrap(&TestRunCmd{runner: runner}),
 	}
 	if err := cli.Run(ctx, cmds, []string{"run"}); err != nil {
 		t.Fatal(err)
@@ -54,7 +51,7 @@ func TestBasicBadRun(t *testing.T) {
 		return errBad
 	}
 	cmds := []cli.Command{
-		&TestRunCmd{runner: runner},
+		Wrap(&TestRunCmd{runner: runner}),
 	}
 	if err := cli.Run(ctx, cmds, []string{"run"}); !errors.Is(err, errBad) {
 		t.Fatalf("want %v, got %v", errBad, err)
@@ -78,7 +75,7 @@ func TestSingleServiceInstance(t *testing.T) {
 		return context.Cause(ctx)
 	}
 	cmds1 := []cli.Command{
-		&TestRunCmd{runner: runner},
+		Wrap(&TestRunCmd{runner: runner}),
 	}
 
 	wg.Add(1)
@@ -97,7 +94,7 @@ func TestSingleServiceInstance(t *testing.T) {
 	}
 
 	cmds2 := []cli.Command{
-		&TestRunCmd{runner: runner},
+		Wrap(&TestRunCmd{runner: runner}),
 	}
 	if err := cli.Run(ctx, cmds2, []string{"run"}); err == nil {
 		t.Fatal("wanted non-nil error")
@@ -125,7 +122,7 @@ func TestForegroundRestart(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		cmds1 := []cli.Command{
-			&TestRunCmd{runner: runner},
+			Wrap(&TestRunCmd{runner: runner}),
 		}
 		if err := cli.Run(ctx, cmds1, []string{"run"}); err == nil {
 			t.Errorf("want non-nil error for the --restart flag")
@@ -141,7 +138,7 @@ func TestForegroundRestart(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		cmds2 := []cli.Command{
-			&TestRunCmd{runner: runner},
+			Wrap(&TestRunCmd{runner: runner}),
 		}
 		if err := cli.Run(ctx, cmds2, []string{"run", "--restart"}); err != nil {
 			if !errors.Is(err, os.ErrClosed) {

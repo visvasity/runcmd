@@ -1,8 +1,7 @@
 // Copyright (c) 2025 Visvasity LC
 
-// Package runcmd handles the logic for command-line flags --background,
-// --restart, --self-monitor, and logging so that, different daemons can reuse
-// this functionality without duplication.
+// Package runcmd adds -background, -restart and -self-monitor flags to other
+// cli.Command objects and turns them into daemonizable services.
 package runcmd
 
 import (
@@ -21,16 +20,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/visvasity/cli"
 	"github.com/visvasity/runcmd/unixlock"
 )
 
-type RunFunc = func(context.Context, []string) error
-
-type RunFlags struct {
-	// LocksDir (-locks-dir) holds the lock files for the service. Defaults to
-	// os.TempDir.
-	LocksDir string
-
+type RunCmd struct {
 	// Restart (-restart) when true, sends shutdown request to service instance
 	// if it is running.
 	Restart bool
@@ -43,35 +37,27 @@ type RunFlags struct {
 
 	wg sync.WaitGroup
 
-	main RunFunc
+	main cli.CmdFunc
+	cmd  cli.Command
+
+	// locksDir holds the lock files for the service.
+	locksDir string
 
 	// reportf is a helper function that sends init status to the monitor/daemon
 	// process.
 	reportf func(error)
 }
 
-// WithRunFunc returns RunFunc that will first process background, restart,
-// self-monitor, etc. runcmd package flags and then delegates control to the
-// given user-defined function.
-func (v *RunFlags) WithRunFunc(f RunFunc) RunFunc {
-	v.main = f
-	return v.run
-}
-
-func (v *RunFlags) SetFlags(fset *flag.FlagSet, defaults *RunFlags) {
+func (v *RunCmd) setFlags(fset *flag.FlagSet, defaults *RunCmd) {
 	if defaults == nil {
 		defaults = v
 	}
-	fset.StringVar(&v.LocksDir, "locks-dir", v.LocksDir, "Path to a directory for the lock files.")
 	fset.BoolVar(&v.Restart, "restart", v.Restart, "When true, shutdowns existing service.")
 	fset.BoolVar(&v.Background, "background", v.Background, "When true, runs as a background daemon.")
 	fset.BoolVar(&v.SelfMonitor, "self-monitor", v.SelfMonitor, "When true, auto restarts background service.")
 }
 
-func (v *RunFlags) run(ctx context.Context, args []string) (status error) {
-	if v.main == nil {
-		return fmt.Errorf("runcmd.RunFlags are not configured with WithRunFunc")
-	}
+func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	log.SetFlags(log.Lshortfile | log.Lmicroseconds)
 
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -91,33 +77,38 @@ func (v *RunFlags) run(ctx context.Context, args []string) (status error) {
 		return fmt.Errorf("failed to lookup binary: %w", err)
 	}
 
-	if v.LocksDir == "" {
-		v.LocksDir = os.TempDir()
-	}
-	if _, err := os.Stat(v.LocksDir); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("could not stat locks dir %q: %w", v.LocksDir, err)
+	if v.locksDir == "" {
+		type hasLocksDir interface{ LocksDir() string }
+		if x, ok := v.cmd.(hasLocksDir); ok {
+			v.locksDir = x.LocksDir()
+		} else {
+			v.locksDir = os.TempDir()
 		}
-		if err := os.MkdirAll(v.LocksDir, os.FileMode(0700)); err != nil {
-			return fmt.Errorf("could not create locks dir %q: %w", v.LocksDir, err)
+	}
+	if _, err := os.Stat(v.locksDir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not stat locks dir %q: %w", v.locksDir, err)
+		}
+		if err := os.MkdirAll(v.locksDir, os.FileMode(0700)); err != nil {
+			return fmt.Errorf("could not create locks dir %q: %w", v.locksDir, err)
 		}
 	}
 
-	backgroundSock := filepath.Join(v.LocksDir, "daemon.sock")
+	backgroundSock := filepath.Join(v.locksDir, "daemon.sock")
 	backgroundLock := unixlock.New(backgroundSock)
 	if quit, status := v.handleBackgroundFlag(ctx, backgroundLock, binaryPath); quit {
 		return status
 	}
 	defer func() { unixlock.Report(ctx, backgroundLock, status) }()
 
-	monitorSock := filepath.Join(v.LocksDir, "monitor.sock")
+	monitorSock := filepath.Join(v.locksDir, "monitor.sock")
 	monitorLock := unixlock.New(monitorSock)
 	if quit, status := v.handleSelfMonitorFlag(ctx, backgroundLock, monitorLock, binaryPath); quit {
 		return status
 	}
 	defer func() { unixlock.Report(ctx, monitorLock, status) }()
 
-	serviceSock := filepath.Join(v.LocksDir, "service.sock")
+	serviceSock := filepath.Join(v.locksDir, "service.sock")
 	serviceLock := unixlock.New(serviceSock)
 
 	closef, _, err := serviceLock.TryLock(ctx)
@@ -150,7 +141,7 @@ func (v *RunFlags) run(ctx context.Context, args []string) (status error) {
 		v.reportf = nil
 	}
 
-	if err := v.main(withRunFlags(ctx, v), args); err != nil {
+	if err := v.main(withRunCmd(ctx, v), args); err != nil {
 		if v.reportf != nil {
 			v.reportf(err)
 		}
@@ -159,7 +150,7 @@ func (v *RunFlags) run(ctx context.Context, args []string) (status error) {
 	return nil
 }
 
-func (v *RunFlags) handleBackgroundFlag(ctx context.Context, backgroundLock *unixlock.Mutex, binPath string) (quit bool, status error) {
+func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixlock.Mutex, binPath string) (quit bool, status error) {
 	// If the process is started with -background flag, user wants the initial
 	// process to (1) start/restart/self-monitor the service in the background
 	// and (2) exit quickly with success or failure of the service startup.
@@ -234,7 +225,7 @@ func (v *RunFlags) handleBackgroundFlag(ctx context.Context, backgroundLock *uni
 	return true, status // End of the foreground process.
 }
 
-func (v *RunFlags) handleSelfMonitorFlag(ctx context.Context, backgroundLock, monitorLock *unixlock.Mutex, binPath string) (quit bool, status error) {
+func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, backgroundLock, monitorLock *unixlock.Mutex, binPath string) (quit bool, status error) {
 	selfMonitor := v.SelfMonitor
 	if len(os.Getenv("RUNCMD_DISABLE_SELFMONITOR_FLAG")) != 0 {
 		selfMonitor = false
@@ -340,7 +331,7 @@ func (v *RunFlags) handleSelfMonitorFlag(ctx context.Context, backgroundLock, mo
 //
 // Note that child process may die with unsuccessful exit status, but a
 // successful initialization status, in which case, this method returns nil.
-func (v *RunFlags) monitorChild(ctx context.Context, monitorLock, backgroundLock *unixlock.Mutex, binPath string, args []string) (status error) {
+func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *unixlock.Mutex, binPath string, args []string) (status error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer func() { cancel(status) }()
 
@@ -373,4 +364,19 @@ func (v *RunFlags) monitorChild(ctx context.Context, monitorLock, backgroundLock
 	<-ctx.Done()
 
 	return status
+}
+
+// Wrap creates a command wrapper named `run` over the input command. The
+// returned command adds -background, -restart, -self-monitor flags to the
+// input command to turn it into a daemon-izable service. If the input command
+// implements `interface { LocksDir() string }`, daemon lock files required for
+// synchronization will be created in that directory.
+func Wrap(other cli.Command) cli.Command {
+	_, fset, cmdf := other.Command()
+	if fset == nil {
+		fset = flag.NewFlagSet("run", flag.ContinueOnError)
+	}
+	newCmd := &RunCmd{cmd: other, main: cmdf}
+	newCmd.setFlags(fset, newCmd)
+	return cli.NewCommand("run", newCmd.run, fset, "Runs as a background/foreground/monitored service")
 }

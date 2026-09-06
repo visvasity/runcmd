@@ -12,7 +12,9 @@ func withRunCmd(ctx context.Context, rflags *RunCmd) context.Context {
 	return context.WithValue(ctx, runcmdContextValue, rflags)
 }
 
-func fromContext(ctx context.Context) (*RunCmd, bool) {
+// FromContext provides access to RunCmd flags if the input context is from an
+// active invocation of a RunCmd wrapper.
+func FromContext(ctx context.Context) (*RunCmd, bool) {
 	v, ok := ctx.Value(runcmdContextValue).(*RunCmd)
 	return v, ok
 }
@@ -21,7 +23,7 @@ func fromContext(ctx context.Context) (*RunCmd, bool) {
 // any, so that foreground and/or monitoring process is notified of success or
 // failure of child process initialization.
 func Report(ctx context.Context, status error) {
-	if r, ok := fromContext(ctx); ok && r.reportf != nil {
+	if r, ok := FromContext(ctx); ok && r.reportf != nil {
 		r.reportf(status)
 	}
 }

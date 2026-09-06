@@ -58,6 +58,12 @@ func (v *RunCmd) setFlags(fset *flag.FlagSet, defaults *RunCmd) {
 }
 
 func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
+	if x, ok := v.cmd.(interface{ Check(context.Context) error }); ok {
+		if err := x.Check(withRunCmd(ctx, v)); err != nil {
+			return err
+		}
+	}
+
 	log.SetFlags(log.Lshortfile | log.Lmicroseconds)
 
 	ctx, cancel := context.WithCancelCause(ctx)

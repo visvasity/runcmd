@@ -1,6 +1,6 @@
 module github.com/visvasity/runcmd
 
-go 1.23.2
+go 1.26.0
 
 toolchain go1.24.7
 

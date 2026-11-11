@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,6 +24,15 @@ import (
 	"github.com/visvasity/cli"
 	"github.com/visvasity/runcmd/unixlock"
 )
+
+// PassthroughEnv names additional environment variables to forward to a
+// background daemon, on top of the fixed minimal set (PATH, USER, HOME, and the
+// RUNCMD_* control variables). A background daemon is otherwise started with a
+// clean environment, so a program that needs more must append the names here
+// before running — for example an X client adds "DISPLAY" and "XAUTHORITY" so
+// the detached daemon can still reach the display server. A name whose variable
+// is unset in the parent is skipped.
+var PassthroughEnv []string
 
 type RunCmd struct {
 	// Restart (-restart) when true, sends shutdown request to service instance
@@ -199,6 +209,26 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 		fmt.Sprintf("HOME=%s", os.Getenv("HOME")),
 		fmt.Sprintf("RUNCMD_DISABLE_SELFMONITOR_FLAG=%s", os.Getenv("RUNCMD_DISABLE_SELFMONITOR_FLAG")),
 		fmt.Sprintf("RUNCMD_DISABLE_BACKGROUND_FLAG=%s", os.Getenv("RUNCMD_DISABLE_BACKGROUND_FLAG")),
+	}
+	// Forward any caller-requested variables (PassthroughEnv), skipping those
+	// unset in the parent and any that duplicate a variable already in the minimal
+	// set above (or an earlier passthrough entry), so a background daemon that
+	// needs more than the minimal environment (for example an X client) can still
+	// get it without overriding runcmd's own variables.
+	seen := make(map[string]bool, len(cmd.Env))
+	for _, e := range cmd.Env {
+		if k, _, ok := strings.Cut(e, "="); ok {
+			seen[k] = true
+		}
+	}
+	for _, key := range PassthroughEnv {
+		if seen[key] {
+			continue
+		}
+		if val := os.Getenv(key); val != "" {
+			cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", key, val))
+			seen[key] = true
+		}
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setsid: true,

@@ -41,6 +41,14 @@ type ExampleRunCmd struct {
 	// delete its own executable, so that it fails to start the service child.
 	RemoveBinaryInMonitor bool
 
+	// SkipReport when true the subcommand never calls runcmd.Report, so runcmd
+	// must report the run function's return value to the parent.
+	SkipReport bool
+
+	// ExitWithoutReport when true the subcommand exits the process with
+	// os.Exit(0) at startup, so that no initialization status is reported.
+	ExitWithoutReport bool
+
 	tag string
 
 	readyURL string
@@ -56,6 +64,8 @@ func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset.BoolVar(&c.Fail, "fail", false, "When true, subcommand is made to fail to start")
 	fset.BoolVar(&c.FailWithReport, "fail-with-report", true, "When false, subcommand is made to die silently")
 	fset.BoolVar(&c.RemoveBinaryInMonitor, "remove-binary-in-monitor", false, "When true, background monitor deletes its executable")
+	fset.BoolVar(&c.SkipReport, "skip-report", false, "When true, successful startup is not reported explicitly")
+	fset.BoolVar(&c.ExitWithoutReport, "exit-without-report", false, "When true, process exits at startup without reporting")
 	fset.StringVar(&c.tag, "tag", "", "a tag for tests to identify processes from cmdline")
 	fset.StringVar(&c.readyURL, "ready-url", "", "an URL to send startup signal for tests")
 	return "run", fset, c.run
@@ -84,6 +94,10 @@ func (c *ExampleRunCmd) run(ctx context.Context, args []string) error {
 		http.Get(c.readyURL)
 	}
 
+	if c.ExitWithoutReport {
+		os.Exit(0)
+	}
+
 	if c.Fail {
 		errFail := errors.New("FAILED")
 		if c.FailWithReport {
@@ -94,7 +108,9 @@ func (c *ExampleRunCmd) run(ctx context.Context, args []string) error {
 		// Fail silently without reporting to the parent.
 		return errFail
 	}
-	runcmd.Report(ctx, nil) // Report successful startup.
+	if !c.SkipReport {
+		runcmd.Report(ctx, nil) // Report successful startup.
+	}
 
 	select {
 	case <-ctx.Done():

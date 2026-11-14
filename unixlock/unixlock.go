@@ -491,16 +491,30 @@ func WithLock(ctx context.Context, m *Mutex) (context.Context, error) {
 // socket or the context is canceled. It is called by the lock owner to wait for
 // the initialization status reported by a direct child (see Report), and returns
 // that status, nil on a success report, or the context's cause on cancellation.
+//
+// A report received before the cancellation takes precedence, so that a child
+// which reports and then exits immediately (canceling ctx) is not mistaken for
+// one that never reported.
 func WaitForReport(ctx context.Context, m *Mutex) error {
 	select {
 	case <-ctx.Done():
-		return context.Cause(ctx)
-	case report := <-m.reportCh:
-		if len(report) == 0 {
-			return nil
+		select {
+		case report := <-m.reportCh:
+			return reportStatus(report)
+		default:
+			return context.Cause(ctx)
 		}
-		return errors.New(report)
+	case report := <-m.reportCh:
+		return reportStatus(report)
 	}
+}
+
+// reportStatus converts a received report message into a status error.
+func reportStatus(report string) error {
+	if len(report) == 0 {
+		return nil
+	}
+	return errors.New(report)
 }
 
 // Report sends a status message to the lock owner. A nil status indicates

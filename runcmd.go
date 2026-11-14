@@ -143,7 +143,9 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	}
 	defer closef()
 
-	ctx, err = unixlock.WithLock(ctx, serviceLock)
+	// Keep the outer ctx intact: the deferred Report calls above must not use
+	// the lock context, which is canceled (by closef) before they run.
+	lctx, err := unixlock.WithLock(ctx, serviceLock)
 	if err != nil {
 		return err
 	}
@@ -151,14 +153,14 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	v.reportf = func(status error) {
 		// Report success to the monitor process or the foreground process.
 		if v.SelfMonitor {
-			unixlock.Report(ctx, monitorLock, status)
+			unixlock.Report(lctx, monitorLock, status)
 		} else if v.Background {
-			unixlock.Report(ctx, backgroundLock, status)
+			unixlock.Report(lctx, backgroundLock, status)
 		}
 		v.reportf = nil
 	}
 
-	if err := v.main(withRunCmd(ctx, v), args); err != nil {
+	if err := v.main(withRunCmd(lctx, v), args); err != nil {
 		if v.reportf != nil {
 			v.reportf(err)
 		}
@@ -247,14 +249,17 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 	go func() {
 		childStatus := cmd.Wait()
 		slog.Info("foreground: background process has died", "pid", cmd.Process.Pid, "status", childStatus)
-		cancel(childStatus)
+		cancel(noReportError(childStatus))
 		v.wg.Done()
 	}()
 
 	status = unixlock.WaitForReport(ctx, backgroundLock)
-	if status == nil {
+	switch {
+	case status == nil:
 		slog.Info("background process is initialized successfully", "pid", cmd.Process.Pid)
-	} else {
+	case errors.Is(status, errNoReport):
+		slog.Error("foreground: background process died without reporting its initialization status", "pid", cmd.Process.Pid, "status", status)
+	default:
 		slog.Error("background process has failed to initialize", "pid", cmd.Process.Pid, "status", status)
 	}
 
@@ -386,12 +391,16 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *
 	go func() {
 		childStatus := cmd.Wait()
 		slog.Info("monitor: child process has died", "pid", cmd.Process.Pid, "status", childStatus)
-		cancel(childStatus)
+		cancel(noReportError(childStatus))
 		v.wg.Done()
 	}()
 
 	status = unixlock.WaitForReport(ctx, monitorLock)
-	slog.Info("monitor: received initialization-status report from child process", "pid", cmd.Process.Pid, "status", status)
+	if errors.Is(status, errNoReport) {
+		slog.Error("monitor: child process died without reporting its initialization status", "pid", cmd.Process.Pid, "status", status)
+	} else {
+		slog.Info("monitor: received initialization-status report from child process", "pid", cmd.Process.Pid, "status", status)
+	}
 
 	if backgroundLock != nil {
 		unixlock.Report(ctx, backgroundLock, status)
@@ -400,6 +409,20 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *
 	<-ctx.Done()
 
 	return status
+}
+
+// errNoReport indicates that a child process died before reporting its
+// initialization status, e.g., it called os.Exit, panicked or was killed.
+var errNoReport = errors.New("child process died without reporting its initialization status")
+
+// noReportError returns the context cancellation cause for a child process
+// that has died with the given exit status. It is the initialization status
+// when the child has not reported one.
+func noReportError(childStatus error) error {
+	if childStatus == nil {
+		return fmt.Errorf("%w (exited successfully)", errNoReport)
+	}
+	return fmt.Errorf("%w (%w)", errNoReport, childStatus)
 }
 
 // Wrap creates a command wrapper named `run` over the input command. The

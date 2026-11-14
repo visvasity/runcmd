@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,19 +59,7 @@ func TestSelfMonitorStartFailure(t *testing.T) {
 		t.Skip("a running executable cannot be removed on windows")
 	}
 
-	// Use a short private dir for the binary and the locks, so that the test
-	// doesn't interfere with other runcmd-tester instances.
-	dir, err := os.MkdirTemp("", "runcmd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-
-	binPath := filepath.Join(dir, "runcmd-tester"+exeSuffix)
-	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"+exeSuffix), "build", "-o", binPath, "testdata/runcmd-tester.go")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("could not build the tester: %v\n%s", err, out)
-	}
+	dir, binPath := buildTester(t)
 
 	tag := "tag=TestSelfMonitorStartFailure"
 	defer func() {
@@ -81,12 +70,7 @@ func TestSelfMonitorStartFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, binPath, "run", "--background", "--self-monitor", "--remove-binary-in-monitor", "--run-time=10m", "--"+tag)
-	cmd.Env = append(os.Environ(), "TMPDIR="+dir, "RUNCMD_DISABLE_BACKGROUND_FLAG=", "RUNCMD_DISABLE_SELFMONITOR_FLAG=")
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	t.Logf("foreground stderr:\n%s", stderr.Bytes())
+	runErr := runTester(ctx, t, dir, binPath, nil, "run", "--background", "--self-monitor", "--remove-binary-in-monitor", "--run-time=10m", "--"+tag)
 
 	if _, err := os.Stat(binPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("background monitor did not remove the tester binary: %v", err)
@@ -97,6 +81,102 @@ func TestSelfMonitorStartFailure(t *testing.T) {
 	if runErr == nil {
 		t.Fatal("foreground reported success although the monitor could not start the service")
 	}
+}
+
+// TestBackgroundFallbackReport verifies that when the run function returns nil
+// without calling runcmd.Report, runcmd reports that success to the foreground
+// launcher on its behalf.
+func TestBackgroundFallbackReport(t *testing.T) {
+	dir, binPath := buildTester(t)
+
+	tag := "tag=TestBackgroundFallbackReport"
+	defer func() {
+		pids, _ := findProcesses(t, tag)
+		killProcesses(t, pids...)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	runErr := runTester(ctx, t, dir, binPath, nil, "run", "--background", "--skip-report", "--run-time=100ms", "--"+tag)
+
+	if ctx.Err() != nil {
+		t.Fatalf("foreground did not finish: %v", context.Cause(ctx))
+	}
+	if runErr != nil {
+		t.Fatalf("foreground reported failure although the service ran successfully: %v", runErr)
+	}
+}
+
+// TestExitWithoutReport verifies that the foreground launcher and the
+// self-monitor recognize a child that died without reporting its initialization
+// status, and fail instead of waiting or claiming success.
+func TestExitWithoutReport(t *testing.T) {
+	dir, binPath := buildTester(t)
+
+	tag := "tag=TestExitWithoutReport"
+	defer func() {
+		pids, _ := findProcesses(t, tag)
+		killProcesses(t, pids...)
+	}()
+
+	tests := []struct {
+		flag    string
+		wantLog string
+	}{
+		{"--background", "foreground: background process died without reporting its initialization status"},
+		{"--self-monitor", "monitor: child process died without reporting its initialization status"},
+	}
+	for _, test := range tests {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		var stderr bytes.Buffer
+		runErr := runTester(ctx, t, dir, binPath, &stderr, "run", test.flag, "--exit-without-report", "--"+tag)
+		if ctx.Err() != nil {
+			t.Fatalf("%s: foreground did not finish: %v", test.flag, context.Cause(ctx))
+		}
+		if runErr == nil {
+			t.Errorf("%s: foreground reported success although the child died without a report", test.flag)
+		}
+		if !strings.Contains(stderr.String(), test.wantLog) {
+			t.Errorf("%s: want log message %q", test.flag, test.wantLog)
+		}
+	}
+}
+
+// buildTester compiles the tester into a short, private temporary directory,
+// which also serves as the locks dir, so that the test doesn't interfere with
+// other runcmd-tester instances. It returns the directory and the binary path.
+func buildTester(t *testing.T) (string, string) {
+	dir, err := os.MkdirTemp("", "runcmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+
+	binPath := filepath.Join(dir, "runcmd-tester"+exeSuffix)
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"+exeSuffix), "build", "-o", binPath, "testdata/runcmd-tester.go")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("could not build the tester: %v\n%s", err, out)
+	}
+	return dir, binPath
+}
+
+// runTester runs the tester binary in the foreground with dir as the locks
+// dir, logs its stderr (also saved into stderr, if non-nil), and returns its
+// exit status.
+func runTester(ctx context.Context, t *testing.T, dir, binPath string, stderr *bytes.Buffer, args ...string) error {
+	if stderr == nil {
+		stderr = new(bytes.Buffer)
+	}
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	// os.TempDir uses TMPDIR on unix and TMP or TEMP on windows.
+	cmd.Env = append(os.Environ(), "TMPDIR="+dir, "TMP="+dir, "TEMP="+dir, "RUNCMD_DISABLE_BACKGROUND_FLAG=", "RUNCMD_DISABLE_SELFMONITOR_FLAG=")
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	t.Logf("foreground stderr:\n%s", stderr.Bytes())
+	return err
 }
 
 type ForkTest struct {

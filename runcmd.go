@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Visvasity LC
+// Copyright (c) 2025 Visvasity LLC
 
 // Package runcmd adds -background, -restart and -self-monitor flags to other
 // cli.Command objects and turns them into daemonizable services.

@@ -94,6 +94,10 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		return fmt.Errorf("failed to lookup binary: %w", err)
 	}
 
+	// Lock socket names include the program name, so that different programs
+	// can share a locks dir (e.g., the default os.TempDir).
+	program := strings.TrimSuffix(filepath.Base(binaryPath), ".exe")
+
 	if v.locksDir == "" {
 		type hasLocksDir interface{ LocksDir() string }
 		if x, ok := v.cmd.(hasLocksDir); ok {
@@ -111,21 +115,21 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		}
 	}
 
-	backgroundSock := filepath.Join(v.locksDir, "daemon.sock")
+	backgroundSock := filepath.Join(v.locksDir, program+"-daemon.sock")
 	backgroundLock := unixlock.New(backgroundSock)
 	if quit, status := v.handleBackgroundFlag(ctx, backgroundLock, binaryPath); quit {
 		return status
 	}
 	defer func() { unixlock.Report(ctx, backgroundLock, status) }()
 
-	monitorSock := filepath.Join(v.locksDir, "monitor.sock")
+	monitorSock := filepath.Join(v.locksDir, program+"-monitor.sock")
 	monitorLock := unixlock.New(monitorSock)
 	if quit, status := v.handleSelfMonitorFlag(ctx, backgroundLock, monitorLock, binaryPath); quit {
 		return status
 	}
 	defer func() { unixlock.Report(ctx, monitorLock, status) }()
 
-	serviceSock := filepath.Join(v.locksDir, "service.sock")
+	serviceSock := filepath.Join(v.locksDir, program+"-service.sock")
 	serviceLock := unixlock.New(serviceSock)
 
 	closef, _, err := serviceLock.TryLock(ctx)

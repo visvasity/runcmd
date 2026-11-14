@@ -23,7 +23,7 @@ func main() {
 	}
 }
 
-// ExampleRunCmd is a sub-command that uses demonstrates how to use the
+// ExampleRunCmd is a sub-command that demonstrates how to use the
 // background/self-monitor/restart features implemented by the runcmd package.
 type ExampleRunCmd struct {
 	// RunTime determines the amount of time to run.

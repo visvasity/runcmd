@@ -563,9 +563,9 @@ func TestParseReply(t *testing.T) {
 		{"OK", "", false},
 		{"ERR bad thing\n", "", true},
 		{"ERR\n", "", true},
-		{"", "", true},        // empty reply must not be read as success
+		{"", "", true}, // empty reply must not be read as success
 		{"garbage\n", "", true},
-		{"1234\n", "", true},  // a bare payload (old style) is no longer success
+		{"1234\n", "", true}, // a bare payload (old style) is no longer success
 	}
 	for _, c := range cases {
 		got, err := parseReply(c.in)

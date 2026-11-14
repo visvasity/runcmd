@@ -27,7 +27,7 @@ func main() {
 	}
 }
 
-// RunCmdExample is a sub-command that uses demonstrates how to use the
+// RunCmdExample is a sub-command that demonstrates how to use the
 // background/self-monitor/restart features implemented by the runcmd package.
 type RunCmdExample struct {
 	RunTime time.Duration
@@ -42,7 +42,7 @@ func (c *RunCmdExample) Purpose() string {
 func (c *RunCmdExample) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset := new(flag.FlagSet)
 	fset.DurationVar(&c.RunTime, "run-time", time.Hour, "When non-zero, run will die after the timeout")
-	fset.BoolVar(&c.FailRandomly, "fail-randomly", false, "When true, run is made to fail to start")
+	fset.BoolVar(&c.FailRandomly, "fail-randomly", false, "When true, run panics at a random time after startup")
 	return "run", fset, c.run
 }
 
@@ -51,7 +51,7 @@ func (c *RunCmdExample) run(ctx context.Context, args []string) error {
 	runcmd.Report(ctx, nil) // Report successful startup.
 
 	if c.RunTime != 0 {
-		tctx, cancel := context.WithTimeoutCause(ctx, c.RunTime, nil)
+		tctx, cancel := context.WithTimeout(ctx, c.RunTime)
 		defer cancel()
 
 		ctx = tctx

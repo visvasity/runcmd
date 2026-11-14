@@ -56,10 +56,7 @@ type RunCmd struct {
 	reportf func(error)
 }
 
-func (v *RunCmd) setFlags(fset *flag.FlagSet, defaults *RunCmd) {
-	if defaults == nil {
-		defaults = v
-	}
+func (v *RunCmd) setFlags(fset *flag.FlagSet) {
 	fset.BoolVar(&v.Restart, "restart", v.Restart, "When true, shutdowns existing service.")
 	fset.BoolVar(&v.Background, "background", v.Background, "When true, runs as a background daemon.")
 	fset.BoolVar(&v.SelfMonitor, "self-monitor", v.SelfMonitor, "When true, auto restarts background service.")
@@ -457,6 +454,6 @@ func Wrap(other cli.Command) cli.Command {
 		fset = flag.NewFlagSet("run", flag.ContinueOnError)
 	}
 	newCmd := &RunCmd{cmd: other, main: cmdf}
-	newCmd.setFlags(fset, newCmd)
+	newCmd.setFlags(fset)
 	return cli.NewCommand("run", newCmd.run, fset, "Runs as a background/foreground/monitored service")
 }

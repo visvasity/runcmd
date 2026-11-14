@@ -303,8 +303,11 @@ func (v *ForkTestItem) waitToDie(ctx context.Context, t *testing.T) error {
 		cmdCtxCh = nil
 	}
 
+	logTicker := time.NewTicker(time.Second)
+	defer logTicker.Stop()
+
+	nlive := len(pids)
 	for {
-		nlive := 0
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
@@ -316,7 +319,7 @@ func (v *ForkTestItem) waitToDie(ctx context.Context, t *testing.T) error {
 			}
 			return nil
 
-		case <-time.After(time.Second):
+		case <-logTicker.C:
 			log.Printf("waiting for %d out of pids %v to die from %v (tag=%s)", nlive, pids, v.CmdArgs, v.Tag)
 
 		case <-time.After(time.Millisecond):
@@ -465,15 +468,6 @@ func hasBackgroundFlag(args []string) bool {
 func hasRestartFlag(args []string) bool {
 	for _, arg := range args {
 		if arg == "-restart" || arg == "--restart" || arg == "--restart=true" {
-			return true
-		}
-	}
-	return false
-}
-
-func hasSelfMonitorFlag(args []string) bool {
-	for _, arg := range args {
-		if arg == "-self-monitor" || arg == "--self-monitor" || arg == "--self-monitor=true" {
 			return true
 		}
 	}

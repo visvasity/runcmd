@@ -375,7 +375,7 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		if backgroundLock != nil {
-			unixlock.Report(ctx, backgroundLock, status)
+			unixlock.Report(ctx, backgroundLock, err)
 		}
 		slog.Error("monitor: child process command has failed (will retry)", "err", err)
 		return err

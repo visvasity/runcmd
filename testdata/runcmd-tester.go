@@ -18,7 +18,9 @@ func main() {
 	cmds := []cli.Command{
 		runcmd.Wrap(&ExampleRunCmd{}),
 	}
-	cli.Run(context.Background(), cmds, os.Args)
+	if err := cli.Run(context.Background(), cmds, os.Args); err != nil {
+		os.Exit(1)
+	}
 }
 
 // ExampleRunCmd is a sub-command that uses demonstrates how to use the
@@ -35,6 +37,10 @@ type ExampleRunCmd struct {
 	// process if any shall notice (and may be restart) by other means.
 	FailWithReport bool
 
+	// RemoveBinaryInMonitor when true makes the background self-monitor process
+	// delete its own executable, so that it fails to start the service child.
+	RemoveBinaryInMonitor bool
+
 	tag string
 
 	readyURL string
@@ -49,9 +55,28 @@ func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset.DurationVar(&c.RunTime, "run-time", time.Millisecond, "Amount of time to run")
 	fset.BoolVar(&c.Fail, "fail", false, "When true, subcommand is made to fail to start")
 	fset.BoolVar(&c.FailWithReport, "fail-with-report", true, "When false, subcommand is made to die silently")
+	fset.BoolVar(&c.RemoveBinaryInMonitor, "remove-binary-in-monitor", false, "When true, background monitor deletes its executable")
 	fset.StringVar(&c.tag, "tag", "", "a tag for tests to identify processes from cmdline")
 	fset.StringVar(&c.readyURL, "ready-url", "", "an URL to send startup signal for tests")
 	return "run", fset, c.run
+}
+
+// Check runs in every process of the fork chain before any runcmd logic.
+func (c *ExampleRunCmd) Check(ctx context.Context) error {
+	if c.RemoveBinaryInMonitor {
+		// The background self-monitor is the only process with the background
+		// flag disabled, but not the self-monitor flag.
+		if os.Getenv("RUNCMD_DISABLE_BACKGROUND_FLAG") != "" && os.Getenv("RUNCMD_DISABLE_SELFMONITOR_FLAG") == "" {
+			binPath, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			if err := os.Remove(binPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c *ExampleRunCmd) run(ctx context.Context, args []string) error {

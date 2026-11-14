@@ -50,6 +50,55 @@ func TestForkCommand(t *testing.T) {
 	t.Log(findProcesses(t, "tag=TestForkCommand"))
 }
 
+// TestSelfMonitorStartFailure verifies that when the background self-monitor
+// fails to start its first service child, the failure (not success) is
+// reported to the foreground launcher.
+func TestSelfMonitorStartFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a running executable cannot be removed on windows")
+	}
+
+	// Use a short private dir for the binary and the locks, so that the test
+	// doesn't interfere with other runcmd-tester instances.
+	dir, err := os.MkdirTemp("", "runcmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	binPath := filepath.Join(dir, "runcmd-tester"+exeSuffix)
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"+exeSuffix), "build", "-o", binPath, "testdata/runcmd-tester.go")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("could not build the tester: %v\n%s", err, out)
+	}
+
+	tag := "tag=TestSelfMonitorStartFailure"
+	defer func() {
+		pids, _ := findProcesses(t, tag)
+		killProcesses(t, pids...)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, binPath, "run", "--background", "--self-monitor", "--remove-binary-in-monitor", "--run-time=10m", "--"+tag)
+	cmd.Env = append(os.Environ(), "TMPDIR="+dir, "RUNCMD_DISABLE_BACKGROUND_FLAG=", "RUNCMD_DISABLE_SELFMONITOR_FLAG=")
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	t.Logf("foreground stderr:\n%s", stderr.Bytes())
+
+	if _, err := os.Stat(binPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("background monitor did not remove the tester binary: %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("foreground did not finish: %v", context.Cause(ctx))
+	}
+	if runErr == nil {
+		t.Fatal("foreground reported success although the monitor could not start the service")
+	}
+}
+
 type ForkTest struct {
 	wg sync.WaitGroup
 }

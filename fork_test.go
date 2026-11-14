@@ -15,8 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,7 +22,7 @@ import (
 )
 
 func makeCommand(t *testing.T, args ...string) *exec.Cmd {
-	compilerPath := filepath.Join(runtime.GOROOT(), "bin/go")
+	compilerPath := filepath.Join(runtime.GOROOT(), "bin", "go"+exeSuffix)
 	if _, err := os.Stat(compilerPath); err != nil {
 		t.Fatal(err)
 	}
@@ -52,41 +50,6 @@ func TestForkCommand(t *testing.T) {
 	t.Log(findProcesses(t, "tag=TestForkCommand"))
 }
 
-func findProcesses(t *testing.T, pattern string) ([]int, error) {
-	output, err := exec.Command("pgrep", "-f", pattern).Output()
-	if err != nil {
-		if len(output) == 0 {
-			return nil, nil
-		}
-		t.Error(err)
-		return nil, err
-	}
-	fields := strings.Fields(string(output))
-	pids := make([]int, len(fields))
-	for i, field := range fields {
-		pid, err := strconv.Atoi(field)
-		if err != nil {
-			return nil, err
-		}
-		pids[i] = pid
-	}
-	return pids, nil
-}
-
-func killProcesses(t *testing.T, pids ...int) error {
-	if len(pids) != 0 {
-		cmd := exec.Command("kill", "-9")
-		for _, pid := range pids {
-			cmd.Args = append(cmd.Args, fmt.Sprintf("%d", pid))
-		}
-		if err := cmd.Run(); err != nil {
-			t.Error(err)
-			return err
-		}
-	}
-	return nil
-}
-
 type ForkTest struct {
 	wg sync.WaitGroup
 }
@@ -97,7 +60,7 @@ func (v *ForkTest) Close() {
 
 func (v *ForkTest) kill(ctx context.Context, t *testing.T, pattern string) error {
 	if len(pattern) == 0 {
-		pattern = "/runcmd-tester"
+		pattern = testerPattern
 	}
 	pids, err := findProcesses(t, pattern)
 	if err != nil {
@@ -261,7 +224,13 @@ func TestCommandMatrix(t *testing.T) {
 	var ftest ForkTest
 	defer ftest.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	// Windows is several times slower: go run recompiles (and antivirus scans)
+	// the tester for every process, and findProcesses queries are not cheap.
+	timeout := 120 * time.Second
+	if runtime.GOOS == "windows" {
+		timeout = 9 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	if err := ftest.kill(ctx, t, ""); err != nil {

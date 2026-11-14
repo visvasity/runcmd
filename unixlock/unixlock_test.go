@@ -8,11 +8,21 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	// macOS limits socket paths to 104 bytes, which t.TempDir() under the
+	// per-user /var/folders/... TMPDIR can exceed for long test names.
+	if runtime.GOOS == "darwin" {
+		os.Setenv("TMPDIR", "/tmp")
+	}
+	os.Exit(m.Run())
+}
 
 func TestBasicLocking(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -519,8 +529,11 @@ func TestTryLockRenameFailure(t *testing.T) {
 		t.Fatal("expected TryLock to fail when publishing the socket fails")
 	}
 	// The error must point at the rename/publish step, not a misleading
-	// downstream "connection refused" from the follow-up owner probe.
-	if !strings.Contains(err.Error(), "publish lock socket") {
+	// downstream "connection refused" from the follow-up owner probe. Only
+	// Linux reports ECONNREFUSED for a directory: macOS fails with ENOTSOCK and
+	// Windows with WSAEINVAL, which TryLock rightly treats as an indeterminate
+	// owner before it ever tries to publish.
+	if runtime.GOOS == "linux" && !strings.Contains(err.Error(), "publish lock socket") {
 		t.Fatalf("expected a publish-socket error, got: %v", err)
 	}
 

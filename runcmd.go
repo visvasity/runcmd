@@ -26,8 +26,9 @@ import (
 )
 
 // PassthroughEnv names additional environment variables to forward to a
-// background daemon, on top of the fixed minimal set (PATH, USER, HOME, and the
-// RUNCMD_* control variables). A background daemon is otherwise started with a
+// background daemon, on top of the fixed minimal set (daemonEnv: PATH, USER and
+// HOME on Unix; see detach_windows.go for Windows) and the RUNCMD_* control
+// variables. A background daemon is otherwise started with a
 // clean environment, so a program that needs more must append the names here
 // before running — for example an X client adds "DISPLAY" and "XAUTHORITY" so
 // the detached daemon can still reach the display server. A name whose variable
@@ -191,9 +192,9 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 	// descendants.
 	os.Setenv("RUNCMD_DISABLE_BACKGROUND_FLAG", "1")
 
-	file, err := os.OpenFile("/dev/null", os.O_RDWR, 0)
+	file, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return true, fmt.Errorf("failed to open /dev/null: %w", err)
+		return true, fmt.Errorf("failed to open %s: %w", os.DevNull, err)
 	}
 	defer file.Close()
 
@@ -203,13 +204,14 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 	cmd := exec.Command(binPath, os.Args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = file, file, file
 	cmd.Dir = "/"
-	cmd.Env = []string{
-		fmt.Sprintf("PATH=%s", os.Getenv("PATH")),
-		fmt.Sprintf("USER=%s", os.Getenv("USER")),
-		fmt.Sprintf("HOME=%s", os.Getenv("HOME")),
+	cmd.Env = nil
+	for _, key := range daemonEnv {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", key, os.Getenv(key)))
+	}
+	cmd.Env = append(cmd.Env,
 		fmt.Sprintf("RUNCMD_DISABLE_SELFMONITOR_FLAG=%s", os.Getenv("RUNCMD_DISABLE_SELFMONITOR_FLAG")),
 		fmt.Sprintf("RUNCMD_DISABLE_BACKGROUND_FLAG=%s", os.Getenv("RUNCMD_DISABLE_BACKGROUND_FLAG")),
-	}
+	)
 	// Forward any caller-requested variables (PassthroughEnv), skipping those
 	// unset in the parent and any that duplicate a variable already in the minimal
 	// set above (or an earlier passthrough entry), so a background daemon that
@@ -230,14 +232,12 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 			seen[key] = true
 		}
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true,
-	}
 	// if v.LogToStderr {
 	// 	cmd.Stderr = os.Stderr
 	// }
 
-	if err := cmd.Start(); err != nil {
+	cmd, err = startDetached(cmd)
+	if err != nil {
 		slog.Error("foreground: could not start background process", "err", err)
 		return true, err
 	}

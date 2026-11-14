@@ -7,7 +7,9 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,6 +72,56 @@ func TestNoGoroutineLeak(t *testing.T) {
 			t.Fatalf("want at most %d goroutines, got %d", before, runtime.NumGoroutine())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type TestLocksDirCmd struct {
+	TestRunCmd
+	locksDir string
+}
+
+func (c *TestLocksDirCmd) LocksDir() string {
+	return c.locksDir
+}
+
+func TestLockSocketNames(t *testing.T) {
+	ctx := context.Background()
+
+	// Use a short dir because macOS limits socket paths to 104 bytes.
+	locksDir, err := os.MkdirTemp("", "runcmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(locksDir)
+
+	program := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	tests := []struct {
+		cmd      cli.Command
+		wantSock string
+	}{
+		// Default (shared) locks dir uses program name prefix.
+		{&TestRunCmd{}, filepath.Join(os.TempDir(), program+"-service.sock")},
+		// Command specific locks dir uses plain names.
+		{&TestLocksDirCmd{locksDir: locksDir}, filepath.Join(locksDir, "service.sock")},
+	}
+	for _, test := range tests {
+		var statErr error
+		runner := func(ctx context.Context, args []string) error {
+			_, statErr = os.Stat(test.wantSock)
+			return nil
+		}
+		switch c := test.cmd.(type) {
+		case *TestRunCmd:
+			c.runner = runner
+		case *TestLocksDirCmd:
+			c.runner = runner
+		}
+		if err := cli.Run(ctx, []cli.Command{Wrap(test.cmd)}, []string{"run"}); err != nil {
+			t.Fatal(err)
+		}
+		if statErr != nil {
+			t.Errorf("want service lock socket %s: %v", test.wantSock, statErr)
+		}
 	}
 }
 

@@ -100,13 +100,18 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		return fmt.Errorf("failed to lookup binary: %w", err)
 	}
 
-	// Lock socket names include the program name, so that different programs
-	// can share a locks dir (e.g., the default os.TempDir).
-	program := strings.TrimSuffix(filepath.Base(binaryPath), ".exe")
+	// Lock socket names in the default locks dir (os.TempDir), which is shared
+	// by all programs, are prefixed with the program name to avoid conflicts. A
+	// command specific LocksDir keeps the plain names.
+	type hasLocksDir interface{ LocksDir() string }
+	x, ok := v.cmd.(hasLocksDir)
+	prefix := ""
+	if !ok {
+		prefix = strings.TrimSuffix(filepath.Base(binaryPath), ".exe") + "-"
+	}
 
 	if v.locksDir == "" {
-		type hasLocksDir interface{ LocksDir() string }
-		if x, ok := v.cmd.(hasLocksDir); ok {
+		if ok {
 			v.locksDir = x.LocksDir()
 		} else {
 			v.locksDir = os.TempDir()
@@ -121,7 +126,7 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		}
 	}
 
-	backgroundSock := filepath.Join(v.locksDir, program+"-daemon.sock")
+	backgroundSock := filepath.Join(v.locksDir, prefix+"daemon.sock")
 	backgroundLock := unixlock.New(backgroundSock)
 	if quit, status := v.handleBackgroundFlag(ctx, backgroundLock, binaryPath); quit {
 		return status
@@ -144,7 +149,7 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		}
 	}()
 
-	monitorSock := filepath.Join(v.locksDir, program+"-monitor.sock")
+	monitorSock := filepath.Join(v.locksDir, prefix+"monitor.sock")
 	monitorLock := unixlock.New(monitorSock)
 	if quit, status := v.handleSelfMonitorFlag(ctx, monitorLock, binaryPath); quit {
 		return status
@@ -157,7 +162,7 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		}
 	}
 
-	serviceSock := filepath.Join(v.locksDir, program+"-service.sock")
+	serviceSock := filepath.Join(v.locksDir, prefix+"service.sock")
 	serviceLock := unixlock.New(serviceSock)
 
 	closef, _, err := serviceLock.TryLock(ctx)

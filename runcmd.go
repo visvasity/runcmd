@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -45,8 +44,6 @@ type RunCmd struct {
 	// SelfMonitor (-self-monitor) when true, makes the service to restart
 	// automatically after a crash.
 	SelfMonitor bool
-
-	wg sync.WaitGroup
 
 	main cli.CmdFunc
 	cmd  cli.Command
@@ -85,8 +82,20 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	signal.Notify(signalCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signalCh)
 
+	// The signal handler goroutine must exit when run returns, so it also
+	// watches ctx; signal.Stop doesn't close signalCh.
+	signalDone := make(chan struct{})
 	go func() {
-		cancel(fmt.Errorf("received signal %s", <-signalCh))
+		defer close(signalDone)
+		select {
+		case <-ctx.Done():
+		case sig := <-signalCh:
+			cancel(fmt.Errorf("received signal %s", sig))
+		}
+	}()
+	defer func() {
+		cancel(nil)
+		<-signalDone
 	}()
 
 	binaryPath, err := os.Executable()
@@ -249,12 +258,12 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 	}
 	slog.Info("foreground: started new background process", "pid", cmd.Process.Pid)
 
-	v.wg.Add(1)
+	waitDone := make(chan struct{})
 	go func() {
+		defer close(waitDone)
 		childStatus := cmd.Wait()
 		slog.Info("foreground: background process has died", "pid", cmd.Process.Pid, "status", childStatus)
 		cancel(noReportError(childStatus))
-		v.wg.Done()
 	}()
 
 	status = unixlock.WaitForReport(ctx, backgroundLock)
@@ -263,6 +272,9 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 		slog.Info("background process is initialized successfully", "pid", cmd.Process.Pid)
 	case errors.Is(status, errNoReport):
 		slog.Error("foreground: background process died without reporting its initialization status", "pid", cmd.Process.Pid, "status", status)
+		// Background process is known to be dead only in this case; otherwise it
+		// keeps running beyond the foreground process, so we must not wait.
+		<-waitDone
 	default:
 		slog.Error("background process has failed to initialize", "pid", cmd.Process.Pid, "status", status)
 	}
@@ -391,12 +403,12 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *
 	}
 	slog.Info("monitor: started new child process", "pid", cmd.Process.Pid)
 
-	v.wg.Add(1)
+	waitDone := make(chan struct{})
 	go func() {
+		defer close(waitDone)
 		childStatus := cmd.Wait()
 		slog.Info("monitor: child process has died", "pid", cmd.Process.Pid, "status", childStatus)
 		cancel(noReportError(childStatus))
-		v.wg.Done()
 	}()
 
 	status = unixlock.WaitForReport(ctx, monitorLock)
@@ -411,6 +423,11 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *
 	}
 
 	<-ctx.Done()
+
+	// When ctx is canceled by the parent (e.g., a shutdown request), the child
+	// is killed through exec.CommandContext; wait until it's reaped so that it
+	// is not orphaned or overlapped by the next child.
+	<-waitDone
 
 	return status
 }

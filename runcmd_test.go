@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,6 +40,36 @@ func TestBasicGoodRun(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("want count=1, got %d", count)
+	}
+}
+
+func TestNoGoroutineLeak(t *testing.T) {
+	ctx := context.Background()
+	runner := func(ctx context.Context, args []string) error {
+		return nil
+	}
+	cmds := []cli.Command{
+		Wrap(&TestRunCmd{runner: runner}),
+	}
+
+	// First run starts the process-wide os/signal watcher goroutine, which never
+	// exits, so it is excluded from the baseline.
+	if err := cli.Run(ctx, cmds, []string{"run"}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := runtime.NumGoroutine()
+	for range 10 {
+		if err := cli.Run(ctx, cmds, []string{"run"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Goroutines may take a moment to exit after they are signaled.
+	for i := 0; runtime.NumGoroutine() > before; i++ {
+		if i == 100 {
+			t.Fatalf("want at most %d goroutines, got %d", before, runtime.NumGoroutine())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

@@ -126,14 +126,36 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	if quit, status := v.handleBackgroundFlag(ctx, backgroundLock, binaryPath); quit {
 		return status
 	}
-	defer func() { unixlock.Report(ctx, backgroundLock, status) }()
+
+	// Initialization status is reported only to the direct parent process, which
+	// at this point is the background launcher, if any. It is reassigned below
+	// when the parent is the self-monitor.
+	v.reportf = func(status error) {
+		if v.Background {
+			unixlock.Report(ctx, backgroundLock, status)
+		}
+		v.reportf = nil
+	}
+	// Report the final status if it was never reported, e.g., when the run
+	// function returns without calling runcmd.Report or runcmd fails before it.
+	defer func() {
+		if v.reportf != nil {
+			v.reportf(status)
+		}
+	}()
 
 	monitorSock := filepath.Join(v.locksDir, program+"-monitor.sock")
 	monitorLock := unixlock.New(monitorSock)
-	if quit, status := v.handleSelfMonitorFlag(ctx, backgroundLock, monitorLock, binaryPath); quit {
+	if quit, status := v.handleSelfMonitorFlag(ctx, monitorLock, binaryPath); quit {
 		return status
 	}
-	defer func() { unixlock.Report(ctx, monitorLock, status) }()
+	if v.SelfMonitor {
+		// This is the service child of a self-monitor.
+		v.reportf = func(status error) {
+			unixlock.Report(ctx, monitorLock, status)
+			v.reportf = nil
+		}
+	}
 
 	serviceSock := filepath.Join(v.locksDir, program+"-service.sock")
 	serviceLock := unixlock.New(serviceSock)
@@ -153,30 +175,14 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	}
 	defer closef()
 
-	// Keep the outer ctx intact: the deferred Report calls above must not use
-	// the lock context, which is canceled (by closef) before they run.
+	// Keep the outer ctx intact: the deferred report above must not use the
+	// lock context, which is canceled (by closef) before it runs.
 	lctx, err := unixlock.WithLock(ctx, serviceLock)
 	if err != nil {
 		return err
 	}
 
-	v.reportf = func(status error) {
-		// Report success to the monitor process or the foreground process.
-		if v.SelfMonitor {
-			unixlock.Report(lctx, monitorLock, status)
-		} else if v.Background {
-			unixlock.Report(lctx, backgroundLock, status)
-		}
-		v.reportf = nil
-	}
-
-	if err := v.main(withRunCmd(lctx, v), args); err != nil {
-		if v.reportf != nil {
-			v.reportf(err)
-		}
-		return err
-	}
-	return nil
+	return v.main(withRunCmd(lctx, v), args)
 }
 
 func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixlock.Mutex, binPath string) (quit bool, status error) {
@@ -279,7 +285,7 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 	return true, status // End of the foreground process.
 }
 
-func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, backgroundLock, monitorLock *unixlock.Mutex, binPath string) (quit bool, status error) {
+func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, monitorLock *unixlock.Mutex, binPath string) (quit bool, status error) {
 	selfMonitor := v.SelfMonitor
 	if len(os.Getenv("RUNCMD_DISABLE_SELFMONITOR_FLAG")) != 0 {
 		selfMonitor = false
@@ -354,7 +360,7 @@ func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, backgroundLock, moni
 
 	for i := 0; ctx.Err() == nil; i++ {
 		slog.Info("monitor: starting a monitored child process", "instance", i)
-		status := v.monitorChild(ctx, monitorLock, backgroundLock, binPath, os.Args[1:])
+		status := v.monitorChild(ctx, monitorLock, binPath, os.Args[1:])
 		if status != nil {
 			slog.Warn("monitor: monitored child process died", "instance", i, "status", status)
 		}
@@ -363,7 +369,6 @@ func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, backgroundLock, moni
 		}
 
 		if i == 0 {
-			backgroundLock = nil
 			if status != nil {
 				return true, status // First child failure is reported back to the user.
 			}
@@ -385,15 +390,15 @@ func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, backgroundLock, moni
 //
 // Note that child process may die with unsuccessful exit status, but a
 // successful initialization status, in which case, this method returns nil.
-func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *unixlock.Mutex, binPath string, args []string) (status error) {
+func (v *RunCmd) monitorChild(ctx context.Context, monitorLock *unixlock.Mutex, binPath string, args []string) (status error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer func() { cancel(status) }()
 
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
-		if backgroundLock != nil {
-			unixlock.Report(ctx, backgroundLock, err)
+		if v.reportf != nil {
+			v.reportf(err)
 		}
 		slog.Error("monitor: child process command has failed (will retry)", "err", err)
 		return err
@@ -415,8 +420,10 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, backgroundLock *
 		slog.Info("monitor: received initialization-status report from child process", "pid", cmd.Process.Pid, "status", status)
 	}
 
-	if backgroundLock != nil {
-		unixlock.Report(ctx, backgroundLock, status)
+	// Only the first child's status is reported to the background launcher, if
+	// any; v.reportf becomes nil after the first report.
+	if v.reportf != nil {
+		v.reportf(status)
 	}
 
 	<-ctx.Done()

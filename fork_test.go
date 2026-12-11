@@ -22,22 +22,24 @@ import (
 	"time"
 )
 
+// testerBuild builds the tester once per test run, into testDir, so that its
+// path in the command line marks the processes of this run (see findProcesses).
+var testerBuild = sync.OnceValues(func() (string, error) {
+	binPath := filepath.Join(testDir, "runcmd-tester"+exeSuffix)
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"+exeSuffix), "build", "-o", binPath, "testdata/runcmd-tester.go")
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("%w\n%s", err, out)
+	}
+	return binPath, nil
+})
+
+// makeCommand returns a command that runs the tester with args.
 func makeCommand(t *testing.T, args ...string) *exec.Cmd {
-	compilerPath := filepath.Join(runtime.GOROOT(), "bin", "go"+exeSuffix)
-	if _, err := os.Stat(compilerPath); err != nil {
-		t.Fatal(err)
-	}
-	wd, err := os.Getwd()
+	binPath, err := testerBuild()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("could not build the tester: %v", err)
 	}
-	srcPath := filepath.Join(wd, "testdata/runcmd-tester.go")
-	if _, err := os.Stat(srcPath); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(compilerPath, "run", srcPath)
-	cmd.Args = append(cmd.Args, args...)
-	return cmd
+	return exec.Command(binPath, args...)
 }
 
 func TestForkCommand(t *testing.T) {
@@ -444,8 +446,8 @@ func TestCommandMatrix(t *testing.T) {
 	var ftest ForkTest
 	defer ftest.Close()
 
-	// Windows is several times slower: go run recompiles (and antivirus scans)
-	// the tester for every process, and findProcesses queries are not cheap.
+	// Windows is several times slower: antivirus scans every new process, and
+	// findProcesses queries are not cheap.
 	timeout := 120 * time.Second
 	if runtime.GOOS == "windows" {
 		timeout = 9 * time.Minute

@@ -185,8 +185,14 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		}
 	}
 
-	closef, _, err := serviceLock.TryLock(ctx)
+	closef, owner, err := serviceLock.TryLock(ctx)
 	if err != nil {
+		if owner < 0 && !v.Restart {
+			// Not even the owner is known, as with a socket that another user
+			// left behind, which this user cannot connect to.
+			slog.Error("service: could not determine whether another instance runs", "socket", serviceSock, "err", err)
+			return fmt.Errorf("could not check the service lock %s: %w", serviceSock, err)
+		}
 		if !v.Restart {
 			slog.Error("service: could not acquire service socket file and restart flag is false", "socket", serviceSock, "err", err)
 			return fmt.Errorf("another instance of the service is running (restart flag is false): %w", err)
@@ -329,9 +335,16 @@ func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, monitorLock, service
 
 	if !selfMonitor && !v.Restart {
 		// Ensure that no self-monitored instance is running.
-		if closef, _, err := monitorLock.TryLock(ctx); err == nil {
+		closef, owner, err := monitorLock.TryLock(ctx)
+		if err == nil {
 			closef()
 			return false, nil
+		}
+		if owner < 0 {
+			// Not even the owner is known, as with a socket that another user
+			// left behind, which this user cannot connect to.
+			slog.Error("monitor: could not determine whether another monitor runs", "socket", monitorLock.SocketPath(), "err", err)
+			return true, fmt.Errorf("could not check the monitor lock %s: %w", monitorLock.SocketPath(), err)
 		}
 		if err := monitorLock.CheckAncestor(ctx); err != nil {
 			slog.Info("monitor: another monitor is active and restart flag is false", "socket", monitorLock.SocketPath(), "err", err)

@@ -18,13 +18,16 @@ const exeSuffix = ".exe"
 // testerPattern matches the command line of every runcmd-tester process.
 const testerPattern = `\runcmd-tester`
 
-// findProcesses returns the PIDs of processes whose command line contains
-// pattern, like pgrep -f. Windows has no pgrep, so it queries Win32_Process
-// through PowerShell, excluding the PowerShell process itself.
+// findProcesses returns the PIDs of this test run's processes whose command
+// line contains pattern, like pgrep -f. Every tester binary lives under
+// testDir, so its path in the command line limits the match to this run.
+// Windows has no pgrep, so it queries Win32_Process through PowerShell,
+// excluding the PowerShell process itself.
 func findProcesses(t *testing.T, pattern string) ([]int, error) {
+	quote := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
 	script := fmt.Sprintf(
-		"Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('%s') } | ForEach-Object { $_.ProcessId }",
-		strings.ReplaceAll(pattern, "'", "''"))
+		"Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('%s') -and $_.CommandLine.Contains('%s') } | ForEach-Object { $_.ProcessId }",
+		quote(testDir), quote(pattern))
 	output, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Output()
 	if err != nil {
 		t.Error(err)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -173,9 +174,7 @@ func TestSingleServiceInstance(t *testing.T) {
 	}()
 
 	// Wait for the go routine to begin running.
-	for count.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the first service to start", func() bool { return count.Load() != 0 })
 
 	cmds2 := []cli.Command{
 		Wrap(&TestRunCmd{runner: runner}),
@@ -214,9 +213,7 @@ func TestForegroundRestart(t *testing.T) {
 	}()
 
 	// Wait for the go routine to begin running.
-	for count.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the first service to start", func() bool { return count.Load() != 0 })
 
 	wg.Add(1)
 	go func() {
@@ -231,9 +228,7 @@ func TestForegroundRestart(t *testing.T) {
 		}
 	}()
 
-	for count.Load() != 2 {
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the second service to start", func() bool { return count.Load() == 2 })
 }
 
 // TestStop verifies that -stop shuts down a running service through its lock,
@@ -258,9 +253,7 @@ func TestStop(t *testing.T) {
 		defer wg.Done()
 		runErr <- cli.Run(ctx, []cli.Command{Wrap(&TestRunCmd{runner: runner})}, []string{"run"})
 	}()
-	for !started.Load() {
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the service to start", started.Load)
 
 	if err := cli.Run(ctx, []cli.Command{Wrap(&TestRunCmd{runner: runner})}, []string{"run", "--stop"}); err != nil {
 		t.Fatalf("stop failed: %v", err)
@@ -293,6 +286,63 @@ func TestStopFlagConflicts(t *testing.T) {
 		cmds := []cli.Command{Wrap(&TestRunCmd{runner: runner})}
 		if err := cli.Run(context.Background(), cmds, []string{"run", "--stop", flag}); err == nil {
 			t.Errorf("want an error for --stop with %s", flag)
+		}
+	}
+}
+
+// waitFor waits until cond holds, and fails the test if it does not within a
+// minute, so that a service that never starts fails the test instead of
+// hanging it until go test's timeout.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestUnreachableLockSocket verifies that a lock socket the user cannot connect
+// to, like one that another user left behind in a shared locks dir, fails with
+// an error that names the socket, instead of claiming that another instance
+// runs.
+func TestUnreachableLockSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("socket file permissions do not apply on windows")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root can connect to any socket")
+	}
+
+	program := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	for _, name := range []string{"monitor.sock", "service.sock"} {
+		path := filepath.Join(os.TempDir(), program+"-"+name)
+		// Earlier tests leave their lock sockets behind, as runcmd does.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.SetUnlinkOnClose(false)
+		l.Close()
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := func(ctx context.Context, args []string) error {
+			t.Errorf("%s: the service must not run", name)
+			return nil
+		}
+		err = cli.Run(context.Background(), []cli.Command{Wrap(&TestRunCmd{runner: runner})}, []string{"run"})
+		if err == nil || !strings.Contains(err.Error(), "could not check") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: want an error naming the socket, got %v", name, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

@@ -7,6 +7,7 @@ package runcmd
 import (
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,8 +19,12 @@ const exeSuffix = ""
 // testerPattern matches the command line of every runcmd-tester process.
 const testerPattern = "/runcmd-tester"
 
+// findProcesses returns the PIDs of this test run's processes whose command
+// line contains pattern. Every tester binary lives under testDir, so its path
+// in the command line limits the match to this run.
 func findProcesses(t *testing.T, pattern string) ([]int, error) {
-	output, err := exec.Command("pgrep", "-f", pattern).Output()
+	regex := regexp.QuoteMeta(testDir) + ".*" + regexp.QuoteMeta(pattern)
+	output, err := exec.Command("pgrep", "-f", regex).Output()
 	if err != nil {
 		if len(output) == 0 {
 			return nil, nil

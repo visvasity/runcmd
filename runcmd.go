@@ -1,7 +1,7 @@
 // Copyright (c) 2025 Visvasity LLC
 
-// Package runcmd adds -background, -restart and -self-monitor flags to other
-// cli.Command objects and turns them into daemonizable services.
+// Package runcmd adds -background, -restart, -self-monitor and -stop flags to
+// other cli.Command objects and turns them into daemonizable services.
 package runcmd
 
 import (
@@ -44,6 +44,14 @@ type RunCmd struct {
 	// SelfMonitor (-self-monitor) when true, makes the service to restart
 	// automatically after a crash.
 	SelfMonitor bool
+	// Stop (-stop) when true, asks the running service and its self-monitor, if
+	// any, to shut down, waits until they have, and exits without starting a
+	// new instance. It is the only graceful stop for a background service on
+	// Windows, which has no console to receive an interrupt.
+	Stop bool
+	// StopTimeout (-stop-timeout) bounds how long -stop waits for the service
+	// to shut down.
+	StopTimeout time.Duration
 
 	main cli.CmdFunc
 	cmd  cli.Command
@@ -60,6 +68,8 @@ func (v *RunCmd) setFlags(fset *flag.FlagSet) {
 	fset.BoolVar(&v.Restart, "restart", v.Restart, "When true, shutdowns existing service.")
 	fset.BoolVar(&v.Background, "background", v.Background, "When true, runs as a background daemon.")
 	fset.BoolVar(&v.SelfMonitor, "self-monitor", v.SelfMonitor, "When true, auto restarts background service.")
+	fset.BoolVar(&v.Stop, "stop", v.Stop, "When true, stops the running service and exits.")
+	fset.DurationVar(&v.StopTimeout, "stop-timeout", time.Minute, "How long -stop waits for the service to shut down.")
 }
 
 func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
@@ -124,6 +134,16 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		if err := os.MkdirAll(v.locksDir, os.FileMode(0700)); err != nil {
 			return fmt.Errorf("could not create locks dir %q: %w", v.locksDir, err)
 		}
+	}
+
+	if v.Stop {
+		if v.Background || v.SelfMonitor || v.Restart {
+			slog.Error("stop: -stop cannot be combined with -background, -self-monitor or -restart", "background", v.Background, "self-monitor", v.SelfMonitor, "restart", v.Restart)
+			return fmt.Errorf("-stop cannot be combined with -background, -self-monitor or -restart")
+		}
+		monitorLock := unixlock.New(filepath.Join(v.locksDir, prefix+"monitor.sock"))
+		serviceLock := unixlock.New(filepath.Join(v.locksDir, prefix+"service.sock"))
+		return v.stop(ctx, monitorLock, serviceLock)
 	}
 
 	backgroundSock := filepath.Join(v.locksDir, prefix+"daemon.sock")
@@ -457,6 +477,81 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, serviceLock *uni
 	return status
 }
 
+// stop asks the running self-monitor, if any, and the running service, if any,
+// to shut down, and waits until both have released their locks. The
+// self-monitor is stopped first, so that it does not restart the service; it
+// stops its service child itself. Stopping a service that is not running
+// succeeds.
+func (v *RunCmd) stop(ctx context.Context, monitorLock, serviceLock *unixlock.Mutex) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, v.StopTimeout, fmt.Errorf("did not stop within %v (-stop-timeout)", v.StopTimeout))
+	defer cancel()
+
+	monitorRan, err := stopLockOwner(ctx, monitorLock, "self-monitor")
+	if err != nil {
+		return err
+	}
+	serviceRan, err := stopLockOwner(ctx, serviceLock, "service")
+	if err != nil {
+		return err
+	}
+	if !monitorRan && !serviceRan {
+		slog.Info("stop: the service is not running", "socket", serviceLock.SocketPath())
+	}
+	return nil
+}
+
+// stopLockOwner asks the process holding lock, whose role is named by role, to
+// shut down, and waits until it releases the lock. It returns false when no
+// process holds the lock.
+func stopLockOwner(ctx context.Context, lock *unixlock.Mutex, role string) (bool, error) {
+	owner, err := lock.Owner(ctx)
+	if err != nil {
+		if unixlock.IsFree(err) {
+			return false, nil
+		}
+		slog.Error("stop: could not determine the lock owner", "role", role, "socket", lock.SocketPath(), "err", err)
+		return false, fmt.Errorf("could not determine the %s process: %w", role, err)
+	}
+	if err := lock.Shutdown(ctx, owner); err != nil {
+		if unixlock.IsFree(err) {
+			return true, nil // It exited meanwhile.
+		}
+		slog.Error("stop: could not ask the process to stop", "role", role, "pid", owner, "err", err)
+		return true, fmt.Errorf("could not ask the %s process %d to stop: %w", role, owner, err)
+	}
+	slog.Info("stop: asked the process to stop", "role", role, "pid", owner)
+
+	// While the owner closes its socket, a query can fail ambiguously; Windows
+	// resets the connection, for example. Such errors are expected after the
+	// shutdown request, so they are retried until the lock is free, another
+	// process holds it, or the timeout ends the wait.
+	var lastErr error
+	for {
+		pid, err := lock.Owner(ctx)
+		switch {
+		case err != nil && unixlock.IsFree(err):
+			slog.Info("stop: the process has stopped", "role", role, "pid", owner)
+			return true, nil
+		case err != nil && ctx.Err() == nil:
+			lastErr = err
+		case err == nil && pid != owner:
+			slog.Error("stop: another process took the lock after the process stopped", "role", role, "pid", owner, "new-pid", pid)
+			return true, fmt.Errorf("the %s process %d stopped, but process %d has taken its place", role, owner, pid)
+		case err == nil:
+			lastErr = nil // The owner still runs.
+		}
+		select {
+		case <-ctx.Done():
+			slog.Error("stop: the process did not stop", "role", role, "pid", owner, "cause", context.Cause(ctx), "last-err", lastErr)
+			if lastErr != nil {
+				return true, fmt.Errorf("the %s process %d %w; last check failed with: %w", role, owner, context.Cause(ctx), lastErr)
+			}
+			return true, fmt.Errorf("the %s process %d %w", role, owner, context.Cause(ctx))
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // childStopTimeout bounds how long a stopping monitor waits for its child to
 // shut down gracefully before killing it.
 const childStopTimeout = 30 * time.Second
@@ -480,8 +575,8 @@ func noReportError(childStatus error) error {
 }
 
 // Wrap creates a command wrapper named `run` over the input command. The
-// returned command adds -background, -restart, -self-monitor flags to the
-// input command to turn it into a daemon-izable service. If the input command
+// returned command adds -background, -restart, -self-monitor and -stop flags to
+// the input command to turn it into a daemon-izable service. If the input command
 // implements `interface { LocksDir() string }`, daemon lock files required for
 // synchronization will be created in that directory.
 func Wrap(other cli.Command) cli.Command {

@@ -334,6 +334,12 @@ func ctxErr(ctx context.Context, err error) error {
 	return err
 }
 
+// IsFree reports whether an error from Owner or Shutdown means that no process
+// holds the lock. Any other error is ambiguous: the lock may still be held.
+func IsFree(err error) bool {
+	return lockIsFree(err)
+}
+
 // Owner returns the PID of the process currently holding the lock.
 func (m *Mutex) Owner(ctx context.Context) (int, error) {
 	response, err := m.sendCmd(ctx, "getpid")

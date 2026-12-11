@@ -180,6 +180,59 @@ func TestSelfMonitorGracefulRestart(t *testing.T) {
 	}
 }
 
+// TestStopBackground verifies that -stop shuts down a background service, with
+// and without a self-monitor, through its shutdown path, and that no process of
+// it remains.
+func TestStopBackground(t *testing.T) {
+	dir, binPath := buildTester(t)
+
+	tag := "tag=TestStopBackground"
+	defer func() {
+		pids, _ := findProcesses(t, tag)
+		killProcesses(t, pids...)
+	}()
+
+	for _, flags := range [][]string{{"--background"}, {"--background", "--self-monitor"}} {
+		stopFile := filepath.Join(dir, fmt.Sprintf("stops-%d.txt", len(flags)))
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		args := append([]string{"run"}, flags...)
+		args = append(args, "--run-time=10m", "--stop-file="+stopFile, "--"+tag)
+		if err := runTester(ctx, t, dir, binPath, nil, args...); err != nil {
+			t.Fatalf("%v: could not start the service: %v", flags, err)
+		}
+		if err := runTester(ctx, t, dir, binPath, nil, "run", "--stop", "--"+tag); err != nil {
+			t.Fatalf("%v: could not stop the service: %v", flags, err)
+		}
+
+		data, err := os.ReadFile(stopFile)
+		if err != nil {
+			t.Fatalf("%v: the service did not record a graceful shutdown: %v", flags, err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) != 1 || !strings.HasSuffix(lines[0], " shutdown") {
+			t.Fatalf("%v: want one graceful shutdown in the stop file, got %q", flags, data)
+		}
+
+		// The locks are free once -stop returns, but the processes may take a
+		// moment longer to exit.
+		for {
+			pids, err := findProcesses(t, tag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pids) == 0 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("%v: processes %v remain after -stop", flags, pids)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
 // buildTester compiles the tester into a short, private temporary directory,
 // which also serves as the locks dir, so that the test doesn't interfere with
 // other runcmd-tester instances. It returns the directory and the binary path.

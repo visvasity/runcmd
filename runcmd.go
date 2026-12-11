@@ -2,6 +2,33 @@
 
 // Package runcmd adds -background, -restart, -self-monitor and -stop flags to
 // other cli.Command objects and turns them into daemonizable services.
+//
+// # How long a background service runs
+//
+// -background detaches the service from the terminal that started it: on
+// Unix it runs in a new session, and on Windows without a console. It keeps
+// running after that terminal or SSH connection closes. It is not a system
+// service, though: whether it outlives the user's logout depends on the
+// operating system and on how the user logged in.
+//
+//   - Linux: it survives logging out, unless systemd-logind is configured with
+//     KillUserProcesses=yes, which ends it with the login session that started
+//     it, desktop or SSH. That is systemd's own default, but Debian, Ubuntu and
+//     Fedora ship KillUserProcesses=no. Lingering (loginctl enable-linger) does
+//     not change this; it only keeps the user's systemd manager running.
+//   - macOS: started over SSH, it survives disconnecting, since an SSH login is
+//     a session of its own. Started from Terminal in the desktop session, it
+//     ends when the user logs out of the desktop.
+//   - Windows: started over SSH, it breaks away from the job object that ends
+//     the SSH session's processes, and survives disconnecting. Started from a
+//     desktop session, it ends when the user logs off, because Windows ends
+//     every process of the session.
+//
+// A service that must keep running across logouts and reboots belongs under
+// the system's service manager (systemd, launchd or the Windows Service
+// Control Manager), which also restarts it. Such a service runs in the
+// foreground, without -background or -self-monitor: the service manager would
+// take the exit of a -background launcher for the end of the service.
 package runcmd
 
 import (
@@ -39,7 +66,8 @@ type RunCmd struct {
 	// if it is running.
 	Restart bool
 	// Background (-background) when true, runs the service in the background as
-	// a daemon.
+	// a daemon, detached from the terminal. Whether it outlives the user's
+	// logout differs between operating systems; see the package documentation.
 	Background bool
 	// SelfMonitor (-self-monitor) when true, makes the service to restart
 	// automatically after a crash.
@@ -66,7 +94,7 @@ type RunCmd struct {
 
 func (v *RunCmd) setFlags(fset *flag.FlagSet) {
 	fset.BoolVar(&v.Restart, "restart", v.Restart, "When true, shutdowns existing service.")
-	fset.BoolVar(&v.Background, "background", v.Background, "When true, runs as a background daemon.")
+	fset.BoolVar(&v.Background, "background", v.Background, "When true, runs as a background daemon. It outlives the terminal; whether it outlives logging out depends on the OS.")
 	fset.BoolVar(&v.SelfMonitor, "self-monitor", v.SelfMonitor, "When true, auto restarts background service.")
 	fset.BoolVar(&v.Stop, "stop", v.Stop, "When true, stops the running service and exits.")
 	fset.DurationVar(&v.StopTimeout, "stop-timeout", time.Minute, "How long -stop waits for the service to shut down.")

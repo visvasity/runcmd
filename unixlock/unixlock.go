@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +108,9 @@ func (m *Mutex) startServer(ctx context.Context) (string, error) {
 	pid := os.Getpid()
 
 	tpath := filepath.Join(dir, fmt.Sprintf("%s.%d", base, pid))
+	if err := checkSocketPath(tpath); err != nil {
+		return "", err
+	}
 	_ = os.Remove(tpath) // Remove stale file with matching pid (very unlikely)
 
 	addr := &net.UnixAddr{Name: tpath, Net: "unix"}
@@ -264,6 +268,19 @@ func (m *Mutex) handle(conn net.Conn) {
 	}
 }
 
+// checkSocketPath returns an error if path is longer than the platform allows
+// for a Unix domain socket, which would otherwise surface as an opaque
+// "invalid argument" from bind or connect. The lock itself listens on the lock
+// path plus a ".<pid>" suffix before it renames the socket into place, so the
+// lock path needs that much room too.
+func checkSocketPath(path string) error {
+	if len(path) > maxSocketPathLen {
+		slog.Warn("lock socket path is too long", "path", path, "len", len(path), "max", maxSocketPathLen)
+		return fmt.Errorf("socket path %q is %d bytes, but %s allows at most %d; use a shorter locks dir", path, len(path), runtime.GOOS, maxSocketPathLen)
+	}
+	return nil
+}
+
 // writeOK sends a success reply terminated by a newline, optionally carrying a
 // payload: "OK\n" or "OK <payload>\n".
 func writeOK(conn net.Conn, payload string) {
@@ -280,6 +297,9 @@ func writeErr(conn net.Conn, msg string) {
 }
 
 func (m *Mutex) sendCmd(ctx context.Context, cmd string) (string, error) {
+	if err := checkSocketPath(m.fpath); err != nil {
+		return "", err
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", m.fpath)
 	if err != nil {

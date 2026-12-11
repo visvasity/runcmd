@@ -620,3 +620,51 @@ func TestCheckAncestorRejectsSilentPeer(t *testing.T) {
 		t.Fatal("CheckAncestor treated a silent (no-reply) peer as success")
 	}
 }
+
+// TestSocketPathLimit verifies that a lock path too long for the platform's
+// socket addresses fails with an error that says so, including when only the
+// temporary ".<pid>" path is too long, and that a lock path whose temporary
+// path is exactly at the limit works.
+func TestSocketPathLimit(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	suffix := fmt.Sprintf(".%d", os.Getpid())
+
+	// pathOfLen returns a path in dir that is n bytes long.
+	pathOfLen := func(n int) string {
+		name := n - len(dir) - 1
+		if name < 1 {
+			t.Skipf("the temporary directory %s is too long for this test", dir)
+		}
+		return filepath.Join(dir, strings.Repeat("x", name))
+	}
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"lock path too long", pathOfLen(maxSocketPathLen + 1), true},
+		{"temporary path too long", pathOfLen(maxSocketPathLen - len(suffix) + 1), true},
+		{"temporary path at the limit", pathOfLen(maxSocketPathLen - len(suffix)), false},
+	}
+	for _, test := range tests {
+		m := New(test.path)
+		unlock, _, err := m.TryLock(ctx)
+		if test.wantErr {
+			if err == nil || !strings.Contains(err.Error(), "at most") {
+				t.Errorf("%s: want an error about the path length, got %v", test.name, err)
+			}
+			if unlock != nil {
+				unlock()
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+		unlock()
+		m.Close()
+	}
+}

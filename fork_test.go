@@ -446,13 +446,7 @@ func TestCommandMatrix(t *testing.T) {
 	var ftest ForkTest
 	defer ftest.Close()
 
-	// Windows is several times slower: antivirus scans every new process, and
-	// findProcesses queries are not cheap.
-	timeout := 120 * time.Second
-	if runtime.GOOS == "windows" {
-		timeout = 9 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	if err := ftest.kill(ctx, t, ""); err != nil {

@@ -55,6 +55,9 @@ type ExampleRunCmd struct {
 	// tests can tell a graceful shutdown from a kill.
 	StopFile string
 
+	// LocksDirFlag names the locks dir; when empty, runcmd uses its default.
+	LocksDirFlag string
+
 	tag string
 
 	readyURL string
@@ -75,7 +78,14 @@ func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset.StringVar(&c.tag, "tag", "", "a tag for tests to identify processes from cmdline")
 	fset.StringVar(&c.readyURL, "ready-url", "", "an URL to send startup signal for tests")
 	fset.StringVar(&c.StopFile, "stop-file", "", "a file to record graceful shutdowns in, for tests")
+	fset.StringVar(&c.LocksDirFlag, "locks-dir", "", "the locks dir, so that concurrent tests do not share one")
 	return "run", fset, c.run
+}
+
+// LocksDir returns the -locks-dir flag, so that each test run uses its own
+// locks dir; an empty one makes runcmd use its default.
+func (c *ExampleRunCmd) LocksDir() string {
+	return c.LocksDirFlag
 }
 
 // Check runs in every process of the fork chain before any runcmd logic.

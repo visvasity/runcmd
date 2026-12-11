@@ -31,6 +31,10 @@ func TestMain(m *testing.M) {
 	}
 	testDir = dir
 
+	// The in-process tests keep their default locks in this directory too; the
+	// tester processes get it through their --locks-dir flag.
+	useLocksBaseRoot(dir)
+
 	// os.TempDir uses TMPDIR on unix and TMP or TEMP on windows; the tester
 	// processes inherit them.
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {

@@ -102,7 +102,7 @@ func TestLockSocketNames(t *testing.T) {
 		wantSock string
 	}{
 		// Default (shared) locks dir uses program name prefix.
-		{&TestRunCmd{}, filepath.Join(os.TempDir(), program+"-service.sock")},
+		{&TestRunCmd{}, filepath.Join(locksBase(), program+"-service.sock")},
 		// Command specific locks dir uses plain names.
 		{&TestLocksDirCmd{locksDir: locksDir}, filepath.Join(locksDir, "service.sock")},
 	}
@@ -318,7 +318,10 @@ func TestUnreachableLockSocket(t *testing.T) {
 
 	program := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
 	for _, name := range []string{"monitor.sock", "service.sock"} {
-		path := filepath.Join(os.TempDir(), program+"-"+name)
+		if err := os.MkdirAll(locksBase(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(locksBase(), program+"-"+name)
 		// Earlier tests leave their lock sockets behind, as runcmd does.
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)

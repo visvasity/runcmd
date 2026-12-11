@@ -43,7 +43,7 @@ func makeCommand(t *testing.T, args ...string) *exec.Cmd {
 }
 
 func TestForkCommand(t *testing.T) {
-	cmd := makeCommand(t, "--run-time", "1s", "--tag=TestForkCommand")
+	cmd := makeCommand(t, "--run-time", "1s", "--tag=TestForkCommand", "--locks-dir="+testDir)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func runTester(ctx context.Context, t *testing.T, dir, binPath string, stderr *b
 	if stderr == nil {
 		stderr = new(bytes.Buffer)
 	}
-	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd := exec.CommandContext(ctx, binPath, append(args, "--locks-dir="+dir)...)
 	// os.TempDir uses TMPDIR on unix and TMP or TEMP on windows.
 	cmd.Env = append(os.Environ(), "TMPDIR="+dir, "TMP="+dir, "TEMP="+dir, "RUNCMD_DISABLE_BACKGROUND_FLAG=", "RUNCMD_DISABLE_SELFMONITOR_FLAG=")
 	cmd.Stderr = stderr
@@ -322,7 +322,7 @@ func (v *ForkTest) startTestCmd(ctx context.Context, t *testing.T, tag string, a
 	}))
 
 	cmd := makeCommand(t, args...)
-	cmd.Args = append(cmd.Args, "--run-time=10m")
+	cmd.Args = append(cmd.Args, "--run-time=10m", "--locks-dir="+testDir)
 	cmd.Args = append(cmd.Args, fmt.Sprintf("--tag=%s", tag))
 	cmd.Args = append(cmd.Args, fmt.Sprintf("--ready-url=%s/", x.server.URL))
 	//cmd.Stdout, cmd.Stderr = &x.stdout, &x.stderr

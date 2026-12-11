@@ -13,24 +13,17 @@ import (
 	"github.com/visvasity/cli"
 )
 
-// TestLocksDirSamePath verifies that every path to a data directory gives the
-// same locks dir, before and after the directory is created, and that
-// different data directories get different ones.
+// TestLocksDirSamePath verifies that every spelling of a data directory's path
+// gives the same locks dir, before and after the directory is created, and
+// that different data directories get different ones.
 func TestLocksDirSamePath(t *testing.T) {
-	base, err := os.MkdirTemp(testDir, "base")
-	if err != nil {
-		t.Fatal(err)
-	}
 	parent, err := os.MkdirTemp(testDir, "data")
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := filepath.Join(parent, "data")
 
-	before, err := locksDirIn(base, data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := LocksDirFor(data)
 	if err := os.Mkdir(data, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -45,55 +38,33 @@ func TestLocksDirSamePath(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		spellings = append(spellings, strings.ToUpper(data))
-	} else {
-		link := filepath.Join(parent, "link")
-		if err := os.Symlink(data, link); err != nil {
-			t.Fatal(err)
-		}
-		spellings = append(spellings, link)
 	}
 	for _, spelling := range spellings {
-		got, err := locksDirIn(base, spelling)
-		if err != nil {
-			t.Fatalf("%s: %v", spelling, err)
-		}
-		if got != before {
+		if got := LocksDirFor(spelling); got != before {
 			t.Errorf("%s: got locks dir %s, want %s", spelling, got, before)
 		}
 	}
 
-	other, err := locksDirIn(base, parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if other == before {
+	if other := LocksDirFor(parent); other == before {
 		t.Errorf("different data directories got the same locks dir %s", other)
 	}
-	if _, err := locksDirIn(base, ""); err == nil {
-		t.Error("want an error for an empty data directory")
+	if LocksDirFor("") != LocksDirFor(wd) {
+		t.Error("an empty data directory must mean the working directory")
 	}
 }
 
-// TestLocksDirFor verifies that a service using LocksDirFor creates its lock
-// sockets in the derived directory, under the per-user base, and that the
-// socket path is well within the platform limit.
+// TestLocksDirFor verifies that a service using LocksDirFor creates the base
+// dir and its locks dir and keeps its lock sockets there, and that the socket
+// path is well within the platform limit.
 func TestLocksDirFor(t *testing.T) {
 	data, err := os.MkdirTemp(testDir, "data")
 	if err != nil {
 		t.Fatal(err)
 	}
-	locksDir, err := LocksDirFor(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	locksDir := LocksDirFor(data)
 	t.Cleanup(func() { os.RemoveAll(locksDir) })
-
-	base, err := locksBase()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Dir(locksDir) != base {
-		t.Errorf("locks dir %s is not under the base %s", locksDir, base)
+	if filepath.Dir(locksDir) != locksBase() {
+		t.Errorf("locks dir %s is not under the base %s", locksDir, locksBase())
 	}
 
 	sock := filepath.Join(locksDir, "service.sock")

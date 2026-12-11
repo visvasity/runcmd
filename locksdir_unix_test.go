@@ -5,17 +5,20 @@
 package runcmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/visvasity/cli"
 )
 
-// TestEnsurePrivateDir verifies that a locks base dir is created private, and
-// that one that others can access, or that is a symbolic link, is refused,
-// since in /tmp another user may have created it.
-func TestEnsurePrivateDir(t *testing.T) {
-	dir := filepath.Join(testDir, "private")
-	if _, err := ensurePrivateDir(dir); err != nil {
+// TestEnsureLocksBase verifies that the locks base dir is created with mode
+// 0700 when it does not exist.
+func TestEnsureLocksBase(t *testing.T) {
+	dir := filepath.Join(testDir, "base")
+	if err := ensureLocksBase(dir); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(dir)
@@ -25,23 +28,49 @@ func TestEnsurePrivateDir(t *testing.T) {
 	if perm := info.Mode().Perm(); perm != 0o700 {
 		t.Errorf("want mode 0700, got %v", perm)
 	}
+}
 
-	open := filepath.Join(testDir, "open")
-	if err := os.Mkdir(open, 0o755); err != nil {
-		t.Fatal(err)
+// TestLocksDirOwner verifies that the run command refuses a locks dir that
+// another user owns, using the root directory, which root owns, and accepts
+// one that the current user owns.
+func TestLocksDirOwner(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root owns the root directory")
 	}
-	if err := os.Chmod(open, 0o755); err != nil {
+	own := filepath.Join(testDir, "locks-own")
+	if err := os.Mkdir(own, 0o755); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := ensurePrivateDir(open); err == nil {
-		t.Error("want an error for a directory that others can access")
 	}
 
-	link := filepath.Join(testDir, "link")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		dir     string
+		wantErr string
+	}{
+		{own, ""},
+		{"/", "owned by uid 0"},
 	}
-	if _, err := ensurePrivateDir(link); err == nil {
-		t.Error("want an error for a symbolic link")
+	for _, test := range tests {
+		ran := false
+		runner := func(ctx context.Context, args []string) error {
+			ran = true
+			return nil
+		}
+		cmd := &TestLocksDirCmd{TestRunCmd: TestRunCmd{runner: runner}, locksDir: test.dir}
+		err := cli.Run(context.Background(), []cli.Command{Wrap(cmd)}, []string{"run"})
+		if test.wantErr == "" {
+			if err != nil || !ran {
+				t.Errorf("%s: want the service to run, got %v", test.dir, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), test.wantErr) || ran {
+			t.Errorf("%s: want an error containing %q, got %v", test.dir, test.wantErr, err)
+		}
 	}
+}
+
+// useLocksBaseRoot makes the per-user locks base dir, the default locks dir,
+// live under dir.
+func useLocksBaseRoot(dir string) {
+	locksBaseRoot = dir
 }

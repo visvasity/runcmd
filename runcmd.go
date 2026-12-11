@@ -138,21 +138,28 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		return fmt.Errorf("failed to lookup binary: %w", err)
 	}
 
-	// Lock socket names in the default locks dir (os.TempDir), which is shared
-	// by all programs, are prefixed with the program name to avoid conflicts. A
-	// command specific LocksDir keeps the plain names.
-	type hasLocksDir interface{ LocksDir() string }
-	x, ok := v.cmd.(hasLocksDir)
+	// Without a command specific LocksDir, the locks live in the per-user base
+	// dir, which all of the user's programs share, so their socket names are
+	// prefixed with the program name to avoid conflicts. A command specific
+	// LocksDir keeps the plain names.
+	if v.locksDir == "" {
+		if x, ok := v.cmd.(interface{ LocksDir() string }); ok {
+			v.locksDir = x.LocksDir()
+		}
+	}
 	prefix := ""
-	if !ok {
+	if v.locksDir == "" {
+		v.locksDir = locksBase()
 		prefix = strings.TrimSuffix(filepath.Base(binaryPath), ".exe") + "-"
 	}
-
-	if v.locksDir == "" {
-		if ok {
-			v.locksDir = x.LocksDir()
-		} else {
-			v.locksDir = os.TempDir()
+	// The per-user base dir, which is the default locks dir and holds the locks
+	// dirs of LocksDirFor, could have been created first by another user, as in
+	// /tmp, to block or answer for this user's services; it must be private
+	// before it is used.
+	if base := locksBase(); v.locksDir == base || filepath.Dir(v.locksDir) == base {
+		if err := ensureLocksBase(base); err != nil {
+			slog.Error("could not use the locks base dir", "dir", base, "err", err)
+			return err
 		}
 	}
 	if _, err := os.Stat(v.locksDir); err != nil {
@@ -162,6 +169,10 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		if err := os.MkdirAll(v.locksDir, os.FileMode(0700)); err != nil {
 			return fmt.Errorf("could not create locks dir %q: %w", v.locksDir, err)
 		}
+	}
+	if err := checkLocksDir(v.locksDir); err != nil {
+		slog.Error("could not use the locks dir", "dir", v.locksDir, "err", err)
+		return err
 	}
 
 	if v.Stop {
@@ -621,6 +632,11 @@ func noReportError(childStatus error) error {
 // implements `interface { LocksDir() string }`, daemon lock files required for
 // synchronization will be created in that directory; LocksDirFor derives one
 // from the service's data directory, so that the lock protects that data.
+// Otherwise, or when LocksDir returns an empty string, they are created in a
+// private per-user directory, /tmp/runcmd-<uid> on Unix and %TEMP%\runcmd on
+// Windows. On Unix, the run command refuses a locks dir that another user
+// owns, since whoever owns it can replace its sockets, and with them hold the
+// lock and shut the service down.
 func Wrap(other cli.Command) cli.Command {
 	_, fset, cmdf := other.Command()
 	if fset == nil {

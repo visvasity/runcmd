@@ -149,9 +149,12 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 		}
 	}()
 
+	serviceSock := filepath.Join(v.locksDir, prefix+"service.sock")
+	serviceLock := unixlock.New(serviceSock)
+
 	monitorSock := filepath.Join(v.locksDir, prefix+"monitor.sock")
 	monitorLock := unixlock.New(monitorSock)
-	if quit, status := v.handleSelfMonitorFlag(ctx, monitorLock, binaryPath); quit {
+	if quit, status := v.handleSelfMonitorFlag(ctx, monitorLock, serviceLock, binaryPath); quit {
 		return status
 	}
 	if v.SelfMonitor {
@@ -161,9 +164,6 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 			v.reportf = nil
 		}
 	}
-
-	serviceSock := filepath.Join(v.locksDir, prefix+"service.sock")
-	serviceLock := unixlock.New(serviceSock)
 
 	closef, _, err := serviceLock.TryLock(ctx)
 	if err != nil {
@@ -290,7 +290,7 @@ func (v *RunCmd) handleBackgroundFlag(ctx context.Context, backgroundLock *unixl
 	return true, status // End of the foreground process.
 }
 
-func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, monitorLock *unixlock.Mutex, binPath string) (quit bool, status error) {
+func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, monitorLock, serviceLock *unixlock.Mutex, binPath string) (quit bool, status error) {
 	selfMonitor := v.SelfMonitor
 	if len(os.Getenv("RUNCMD_DISABLE_SELFMONITOR_FLAG")) != 0 {
 		selfMonitor = false
@@ -365,7 +365,7 @@ func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, monitorLock *unixloc
 
 	for i := 0; ctx.Err() == nil; i++ {
 		slog.Info("monitor: starting a monitored child process", "instance", i)
-		status := v.monitorChild(ctx, monitorLock, binPath, os.Args[1:])
+		status := v.monitorChild(ctx, monitorLock, serviceLock, binPath, os.Args[1:])
 		if status != nil {
 			slog.Warn("monitor: monitored child process died", "instance", i, "status", status)
 		}
@@ -395,12 +395,28 @@ func (v *RunCmd) handleSelfMonitorFlag(ctx context.Context, monitorLock *unixloc
 //
 // Note that child process may die with unsuccessful exit status, but a
 // successful initialization status, in which case, this method returns nil.
-func (v *RunCmd) monitorChild(ctx context.Context, monitorLock *unixlock.Mutex, binPath string, args []string) (status error) {
+//
+// When the monitor is stopped, it asks the child to shut down through the
+// child's service lock, as -restart does, so that the child runs its graceful
+// shutdown path; it kills the child only if that request cannot be sent or the
+// child does not exit within childStopTimeout.
+func (v *RunCmd) monitorChild(ctx context.Context, monitorLock, serviceLock *unixlock.Mutex, binPath string, args []string) (status error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer func() { cancel(status) }()
 
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Cancel = func() error {
+		sctx, scancel := context.WithTimeout(context.Background(), childShutdownRequestTimeout)
+		defer scancel()
+		if err := serviceLock.Shutdown(sctx, cmd.Process.Pid); err != nil {
+			slog.Warn("monitor: could not ask the child process to shut down; killing it", "pid", cmd.Process.Pid, "err", err)
+			return cmd.Process.Kill()
+		}
+		slog.Info("monitor: asked the child process to shut down", "pid", cmd.Process.Pid)
+		return nil
+	}
+	cmd.WaitDelay = childStopTimeout
 	if err := cmd.Start(); err != nil {
 		if v.reportf != nil {
 			v.reportf(err)
@@ -440,6 +456,14 @@ func (v *RunCmd) monitorChild(ctx context.Context, monitorLock *unixlock.Mutex, 
 
 	return status
 }
+
+// childStopTimeout bounds how long a stopping monitor waits for its child to
+// shut down gracefully before killing it.
+const childStopTimeout = 30 * time.Second
+
+// childShutdownRequestTimeout bounds delivering the shutdown request to the
+// child; the request is local and tiny, so this only guards a wedged child.
+const childShutdownRequestTimeout = 5 * time.Second
 
 // errNoReport indicates that a child process died before reporting its
 // initialization status, e.g., it called os.Exit, panicked or was killed.

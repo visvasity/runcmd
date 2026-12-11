@@ -347,10 +347,12 @@ func (m *Mutex) Owner(ctx context.Context) (int, error) {
 	return int(pid), nil
 }
 
-// shutdown sends a shutdown request addressed to owner, the PID of the process
-// expected to hold the lock. A process holding the socket whose PID differs
-// (a newcomer that acquired the lock after owner exited) ignores the request.
-func (m *Mutex) shutdown(ctx context.Context, owner int) error {
+// Shutdown sends a shutdown request addressed to owner, the PID of the process
+// expected to hold the lock, which cancels the contexts derived with WithLock
+// in that process. A process holding the socket whose PID differs (a newcomer
+// that acquired the lock after owner exited) ignores the request. It returns
+// once the request is delivered, not when the owner has exited.
+func (m *Mutex) Shutdown(ctx context.Context, owner int) error {
 	_, err := m.sendCmd(ctx, fmt.Sprintf("shutdown %d", owner))
 	return err
 }
@@ -448,7 +450,7 @@ func (m *Mutex) Lock(ctx context.Context, shutdown bool) (unlockf func(), status
 		// same process). Ask it to stand down, exactly once.
 		if shutdown {
 			shutdown = false
-			if err := m.shutdown(ctx, owner); err != nil {
+			if err := m.Shutdown(ctx, owner); err != nil {
 				if !lockIsFree(err) {
 					return nil, err
 				}

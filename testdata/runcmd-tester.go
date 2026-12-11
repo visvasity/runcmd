@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
 	"time"
@@ -49,6 +50,11 @@ type ExampleRunCmd struct {
 	// os.Exit(0) at startup, so that no initialization status is reported.
 	ExitWithoutReport bool
 
+	// StopFile when non-empty names a file to which the subcommand appends a
+	// line with its PID and the cause when its context is canceled, so that
+	// tests can tell a graceful shutdown from a kill.
+	StopFile string
+
 	tag string
 
 	readyURL string
@@ -68,6 +74,7 @@ func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset.BoolVar(&c.ExitWithoutReport, "exit-without-report", false, "When true, process exits at startup without reporting")
 	fset.StringVar(&c.tag, "tag", "", "a tag for tests to identify processes from cmdline")
 	fset.StringVar(&c.readyURL, "ready-url", "", "an URL to send startup signal for tests")
+	fset.StringVar(&c.StopFile, "stop-file", "", "a file to record graceful shutdowns in, for tests")
 	return "run", fset, c.run
 }
 
@@ -114,8 +121,24 @@ func (c *ExampleRunCmd) run(ctx context.Context, args []string) error {
 
 	select {
 	case <-ctx.Done():
+		if len(c.StopFile) != 0 {
+			recordStop(c.StopFile, context.Cause(ctx))
+		}
 		return context.Cause(ctx)
 	case <-time.After(c.RunTime):
 		return nil
+	}
+}
+
+// recordStop appends a line with the PID and the shutdown cause to path.
+func recordStop(path string, cause error) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "could not open the stop file: %v\n", err)
+		return
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintf(f, "%d %v\n", os.Getpid(), cause); err != nil {
+		fmt.Fprintf(os.Stderr, "could not write the stop file: %v\n", err)
 	}
 }

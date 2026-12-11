@@ -145,6 +145,41 @@ func TestExitWithoutReport(t *testing.T) {
 	}
 }
 
+// TestSelfMonitorGracefulRestart verifies that restarting a self-monitored
+// background service asks the old service child to shut down, so that it runs
+// its shutdown path, instead of killing it.
+func TestSelfMonitorGracefulRestart(t *testing.T) {
+	dir, binPath := buildTester(t)
+	stopFile := filepath.Join(dir, "stops.txt")
+
+	tag := "tag=TestSelfMonitorGracefulRestart"
+	defer func() {
+		pids, _ := findProcesses(t, tag)
+		killProcesses(t, pids...)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	args := []string{"run", "--background", "--self-monitor", "--run-time=10m", "--stop-file=" + stopFile, "--" + tag}
+	if err := runTester(ctx, t, dir, binPath, nil, args...); err != nil {
+		t.Fatalf("could not start the first self-monitored service: %v", err)
+	}
+	restartArgs := append([]string{"run", "--restart"}, args[1:]...)
+	if err := runTester(ctx, t, dir, binPath, nil, restartArgs...); err != nil {
+		t.Fatalf("could not restart the self-monitored service: %v", err)
+	}
+
+	data, err := os.ReadFile(stopFile)
+	if err != nil {
+		t.Fatalf("the old service child did not record a graceful shutdown: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 || !strings.HasSuffix(lines[0], " shutdown") {
+		t.Fatalf("want one graceful shutdown in the stop file, got %q", data)
+	}
+}
+
 // buildTester compiles the tester into a short, private temporary directory,
 // which also serves as the locks dir, so that the test doesn't interfere with
 // other runcmd-tester instances. It returns the directory and the binary path.

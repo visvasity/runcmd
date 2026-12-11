@@ -591,7 +591,8 @@ func noReportError(childStatus error) error {
 // returned command adds -background, -restart, -self-monitor and -stop flags to
 // the input command to turn it into a daemon-izable service. If the input command
 // implements `interface { LocksDir() string }`, daemon lock files required for
-// synchronization will be created in that directory.
+// synchronization will be created in that directory; LocksDirFor derives one
+// from the service's data directory, so that the lock protects that data.
 func Wrap(other cli.Command) cli.Command {
 	_, fset, cmdf := other.Command()
 	if fset == nil {

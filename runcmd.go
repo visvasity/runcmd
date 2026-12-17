@@ -29,6 +29,22 @@
 // Control Manager), which also restarts it. Such a service runs in the
 // foreground, without -background or -self-monitor: the service manager would
 // take the exit of a -background launcher for the end of the service.
+//
+// # Windows services
+//
+// A Windows service must answer the Service Control Manager, and the run
+// command does so with the -windows-service flag, which only Windows has. The
+// command line that the service is registered with names the flag; it cannot
+// be combined with -background, -self-monitor or -stop, and it fails in a
+// process that the manager did not start. The service is
+// start-pending until the command calls Report with a nil status, running from
+// then on, and stopped when the command returns; a command that returns an
+// error ends the service with the service-specific exit code 1. A stop request
+// of the manager, or the shutdown of the system, cancels the command's
+// context.
+//
+// The manager sends no stop request to a start-pending service, so a command
+// that never calls Report cannot be stopped through the manager.
 package runcmd
 
 import (
@@ -80,6 +96,10 @@ type RunCmd struct {
 	// StopTimeout (-stop-timeout) bounds how long -stop waits for the service
 	// to shut down.
 	StopTimeout time.Duration
+	// WindowsService (-windows-service) when true, runs the service under the
+	// Windows Service Control Manager, which must have started the process. The
+	// flag exists only on Windows.
+	WindowsService bool
 
 	main cli.CmdFunc
 	cmd  cli.Command
@@ -90,6 +110,10 @@ type RunCmd struct {
 	// reportf is a helper function that sends init status to the monitor/daemon
 	// process.
 	reportf func(error)
+
+	// managerReport, if set, sends init status to the system's service manager
+	// that started the process.
+	managerReport func(error)
 }
 
 func (v *RunCmd) setFlags(fset *flag.FlagSet) {
@@ -98,9 +122,19 @@ func (v *RunCmd) setFlags(fset *flag.FlagSet) {
 	fset.BoolVar(&v.SelfMonitor, "self-monitor", v.SelfMonitor, "When true, auto restarts background service.")
 	fset.BoolVar(&v.Stop, "stop", v.Stop, "When true, stops the running service and exits.")
 	fset.DurationVar(&v.StopTimeout, "stop-timeout", time.Minute, "How long -stop waits for the service to shut down.")
+	v.setServiceFlags(fset)
 }
 
-func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
+// run runs the command, under the system's service manager when the flags say
+// so.
+func (v *RunCmd) run(ctx context.Context, args []string) error {
+	if managed, err := v.runManaged(ctx, args); managed {
+		return err
+	}
+	return v.runUnmanaged(ctx, args)
+}
+
+func (v *RunCmd) runUnmanaged(ctx context.Context, args []string) (status error) {
 	if x, ok := v.cmd.(interface{ Check(context.Context) error }); ok {
 		if err := x.Check(withRunCmd(ctx, v)); err != nil {
 			return err
@@ -197,6 +231,9 @@ func (v *RunCmd) run(ctx context.Context, args []string) (status error) {
 	v.reportf = func(status error) {
 		if v.Background {
 			unixlock.Report(ctx, backgroundLock, status)
+		}
+		if v.managerReport != nil {
+			v.managerReport(status)
 		}
 		v.reportf = nil
 	}
@@ -627,8 +664,8 @@ func noReportError(childStatus error) error {
 }
 
 // Wrap creates a command wrapper named `run` over the input command. The
-// returned command adds -background, -restart, -self-monitor and -stop flags to
-// the input command to turn it into a daemon-izable service. If the input command
+// returned command adds -background, -restart, -self-monitor and -stop flags,
+// and on Windows -windows-service, to the input command to turn it into a daemon-izable service. If the input command
 // implements `interface { LocksDir() string }`, daemon lock files required for
 // synchronization will be created in that directory; LocksDirFor derives one
 // from the service's data directory, so that the lock protects that data.

@@ -1,2 +1,4 @@
 github.com/visvasity/cli v0.0.0-20250729021438-02a4793adfad h1:qC4yIrwF7GYfYfRBUVZhJebzJEHTQrHysgmbNG5s/LU=
 github.com/visvasity/cli v0.0.0-20250729021438-02a4793adfad/go.mod h1:ILMwbw7ura6UQfgCh3IIKnXBa267vHTBP/qNn6gAnYA=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

@@ -57,6 +57,8 @@ type ExampleRunCmd struct {
 
 	// LocksDirFlag names the locks dir; when empty, runcmd uses its default.
 	LocksDirFlag string
+	// LogsDirFlag names the directory of the log files.
+	LogsDirFlag string
 
 	tag string
 
@@ -79,6 +81,7 @@ func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 	fset.StringVar(&c.readyURL, "ready-url", "", "an URL to send startup signal for tests")
 	fset.StringVar(&c.StopFile, "stop-file", "", "a file to record graceful shutdowns in, for tests")
 	fset.StringVar(&c.LocksDirFlag, "locks-dir", "", "the locks dir, so that concurrent tests do not share one")
+	fset.StringVar(&c.LogsDirFlag, "logs-dir", "", "the directory that the events of a Windows service name for its log files")
 	return "run", fset, c.run
 }
 
@@ -86,6 +89,11 @@ func (c *ExampleRunCmd) Command() (string, *flag.FlagSet, cli.CmdFunc) {
 // locks dir; an empty one makes runcmd use its default.
 func (c *ExampleRunCmd) LocksDir() string {
 	return c.LocksDirFlag
+}
+
+// LogsDir returns the -logs-dir flag.
+func (c *ExampleRunCmd) LogsDir() string {
+	return c.LogsDirFlag
 }
 
 // Check runs in every process of the fork chain before any runcmd logic.

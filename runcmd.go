@@ -45,6 +45,17 @@
 //
 // The manager sends no stop request to a start-pending service, so a command
 // that never calls Report cannot be stopped through the manager.
+//
+// The service writes its start, its stop and its failure, with the error of
+// the command, or with the stack of a panic in the goroutine that the command
+// is called in, to the Application log of Windows, which the Event Viewer
+// shows, under the name of the service. A command that implements
+// `interface { LogsDir() string }` names the directory of its log files there,
+// and each event then tells its reader where to find more. The service
+// registers its name as an event source when it first starts, which needs the
+// rights of an administrator, as the LocalSystem account has; the Event Viewer
+// shows the events of an unregistered source with a note that their
+// description is missing.
 package runcmd
 
 import (
@@ -674,6 +685,10 @@ func noReportError(childStatus error) error {
 // Windows. On Unix, the run command refuses a locks dir that another user
 // owns, since whoever owns it can replace its sockets, and with them hold the
 // lock and shut the service down.
+//
+// If the input command implements `interface { LogsDir() string }`, the events
+// that a Windows service writes to the event log name that directory as the
+// place of its log files. It is called after the command's Check.
 func Wrap(other cli.Command) cli.Command {
 	_, fset, cmdf := other.Command()
 	if fset == nil {

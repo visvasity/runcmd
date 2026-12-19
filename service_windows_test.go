@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/visvasity/cli"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -25,6 +28,46 @@ type execution struct {
 	status   chan svc.Status
 	result   chan [2]uint32 // Whether the exit code is service-specific, and the exit code.
 	service  *managedService
+	events   *fakeEventLog
+	logsDir  string // What the command of the service names as its logs directory.
+}
+
+// testLogsDir is the directory of the log files of the tested services.
+const testLogsDir = `C:\logs of the service`
+
+// fakeEventLog keeps the events of a service in place of the Windows event
+// log. Execute has returned before a test reads them.
+type fakeEventLog struct {
+	source string
+	events []string // The kind, the identifier and the message of each event.
+	closed bool
+}
+
+func (f *fakeEventLog) Info(id uint32, msg string) error {
+	f.events = append(f.events, fmt.Sprintf("info %d %s", id, msg))
+	return nil
+}
+
+func (f *fakeEventLog) Error(id uint32, msg string) error {
+	f.events = append(f.events, fmt.Sprintf("error %d %s", id, msg))
+	return nil
+}
+
+func (f *fakeEventLog) Close() error {
+	f.closed = true
+	return nil
+}
+
+// wantEvents checks the events that the service wrote, once Execute has
+// returned.
+func (e *execution) wantEvents(t *testing.T, want ...string) {
+	t.Helper()
+	if e.events.source != "the-service" || !e.events.closed {
+		t.Errorf("the event log was opened for %q and closed: %v, want the-service and true", e.events.source, e.events.closed)
+	}
+	if !slices.Equal(e.events.events, want) {
+		t.Errorf("the service wrote the events %q, want %q", e.events.events, want)
+	}
 }
 
 // execute calls Execute with run, and waits until the service reports that
@@ -36,9 +79,16 @@ func execute(t *testing.T, run func(context.Context) error) *execution {
 		status:   make(chan svc.Status),
 		result:   make(chan [2]uint32, 1),
 		service:  &managedService{ctx: t.Context(), run: run, started: make(chan struct{})},
+		events:   new(fakeEventLog),
+		logsDir:  testLogsDir,
+	}
+	e.service.logsDir = func() string { return e.logsDir }
+	e.service.openEventLog = func(source string) (eventWriter, error) {
+		e.events.source = source
+		return e.events, nil
 	}
 	go func() {
-		specific, code := e.service.Execute(nil, e.requests, e.status)
+		specific, code := e.service.Execute([]string{"the-service"}, e.requests, e.status)
 		var s uint32
 		if specific {
 			s = 1
@@ -105,6 +155,9 @@ func untilStopped(ctx context.Context) error {
 	return context.Cause(ctx)
 }
 
+// logsNote ends the message of every event of the tested services.
+const logsNote = " The log files of the service are in the directory " + testLogsDir + "."
+
 func TestExecuteStops(t *testing.T) {
 	for _, cmd := range []svc.Cmd{svc.Stop, svc.Shutdown} {
 		e := execute(t, untilStopped)
@@ -114,6 +167,9 @@ func TestExecuteStops(t *testing.T) {
 			t.Errorf("after the request %d, the status is %+v, want StopPending", cmd, got)
 		}
 		e.wantResult(t, false, 0, nil)
+		e.wantEvents(t,
+			"info 1 The service has started."+logsNote,
+			"info 2 The service has stopped."+logsNote)
 	}
 }
 
@@ -145,6 +201,43 @@ func TestExecuteCommandReturns(t *testing.T) {
 	errFail := errors.New("the command failed")
 	e = execute(t, func(context.Context) error { return errFail })
 	e.wantResult(t, true, 1, errFail)
+	e.wantEvents(t, "error 3 The service has failed: the command failed."+logsNote)
+}
+
+func TestExecuteCommandPanics(t *testing.T) {
+	e := execute(t, func(context.Context) error { panic("the command gave up") })
+	select {
+	case got := <-e.result:
+		if got != [2]uint32{1, 1} {
+			t.Errorf("Execute returned (%v, %d), want (true, 1)", got[0] == 1, got[1])
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Execute did not return in 10 seconds")
+	}
+	// The event has the value of the panic, then its stack.
+	prefix := "error 3 The service has failed: the command panicked: the command gave up." + logsNote + "\n\ngoroutine "
+	if len(e.events.events) != 1 || !strings.HasPrefix(e.events.events[0], prefix) || !strings.Contains(e.events.events[0], "TestExecuteCommandPanics") {
+		t.Errorf("the service wrote the events %q, want one that starts with %q and names the test", e.events.events, prefix)
+	}
+}
+
+// A service without an event log, or without a directory of log files, runs
+// as one with them.
+func TestExecuteWithoutEventLog(t *testing.T) {
+	e := execute(t, untilStopped)
+	e.logsDir = ""
+	e.start(t)
+	e.send(t, svc.ChangeRequest{Cmd: svc.Stop})
+	e.nextStatus(t)
+	e.wantResult(t, false, 0, nil)
+	e.wantEvents(t, "info 1 The service has started.", "info 2 The service has stopped.")
+
+	s := &managedService{ctx: t.Context(), run: func(context.Context) error { return nil }, started: make(chan struct{})}
+	s.openEventLog = func(string) (eventWriter, error) { return nil, errors.New("no event log") }
+	status := make(chan svc.Status, 1)
+	if specific, code := s.Execute([]string{"the-service"}, nil, status); specific || code != 0 {
+		t.Errorf("Execute without an event log returned (%v, %d), want (false, 0)", specific, code)
+	}
 }
 
 func TestExecuteStopFails(t *testing.T) {
@@ -157,6 +250,9 @@ func TestExecuteStopFails(t *testing.T) {
 	e.send(t, svc.ChangeRequest{Cmd: svc.Stop})
 	e.nextStatus(t)
 	e.wantResult(t, true, 1, errCleanup)
+	e.wantEvents(t,
+		"info 1 The service has started."+logsNote,
+		"error 3 The service has failed: the cleanup failed."+logsNote)
 }
 
 // waitForState waits until the service is in the state want, and returns its
@@ -196,7 +292,7 @@ func TestServiceControlManager(t *testing.T) {
 	// create makes a service of the tester that is deleted with the test.
 	create := func(t *testing.T, args ...string) *mgr.Service {
 		name := fmt.Sprintf("runcmd-test-%d-%d", os.Getpid(), time.Now().UnixNano())
-		args = append([]string{"run", "-windows-service", "--locks-dir=" + dir}, args...)
+		args = append([]string{"run", "-windows-service", "--locks-dir=" + dir, "--logs-dir=" + dir}, args...)
 		s, err := m.CreateService(name, binPath, mgr.Config{StartType: mgr.StartManual}, args...)
 		if err != nil {
 			t.Fatalf("could not create the service %s: %v", name, err)
@@ -211,9 +307,34 @@ func TestServiceControlManager(t *testing.T) {
 				t.Errorf("could not delete the service %s: %v", name, err)
 			}
 			s.Close()
+			// The service registers itself as an event source.
+			if err := eventlog.Remove(name); err != nil {
+				t.Errorf("could not remove the event source %s: %v", name, err)
+			}
 		})
 		return s
 	}
+
+	// wantEvents checks the messages of the events that the service wrote to
+	// the Application log, oldest first.
+	wantEvents := func(t *testing.T, s *mgr.Service, want ...string) {
+		t.Helper()
+		query := fmt.Sprintf("*[System[Provider[@Name='%s']]]", s.Name)
+		out, err := exec.Command("wevtutil.exe", "qe", "Application", "/q:"+query, "/f:text").CombinedOutput()
+		if err != nil {
+			t.Fatalf("could not read the events of %s: %v\n%s", s.Name, err, out)
+		}
+		text := string(out)
+		for _, msg := range want {
+			at := strings.Index(text, msg)
+			if at < 0 {
+				t.Errorf("the events of %s do not have %q in order:\n%s", s.Name, msg, out)
+				return
+			}
+			text = text[at+len(msg):]
+		}
+	}
+	logsNote := " The log files of the service are in the directory " + dir + "."
 
 	t.Run("start and stop", func(t *testing.T) {
 		stopFile := filepath.Join(dir, "stops")
@@ -236,6 +357,7 @@ func TestServiceControlManager(t *testing.T) {
 		if err != nil || !strings.Contains(string(data), errManagerStop.Error()) {
 			t.Errorf("the stop file holds %q (%v), want a graceful stop with the cause %q", data, err, errManagerStop)
 		}
+		wantEvents(t, s, "The service has started."+logsNote, "The service has stopped."+logsNote)
 	})
 
 	t.Run("failure", func(t *testing.T) {
@@ -247,6 +369,7 @@ func TestServiceControlManager(t *testing.T) {
 		if stopped.Win32ExitCode != uint32(windows.ERROR_SERVICE_SPECIFIC_ERROR) || stopped.ServiceSpecificExitCode != 1 {
 			t.Errorf("the failed service has the exit codes %d and %d, want %d and 1", stopped.Win32ExitCode, stopped.ServiceSpecificExitCode, windows.ERROR_SERVICE_SPECIFIC_ERROR)
 		}
+		wantEvents(t, s, "The service has failed: ", logsNote)
 	})
 }
 
